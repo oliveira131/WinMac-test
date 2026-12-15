@@ -10,7 +10,7 @@ mod inspect;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
 mod mips;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod prebuild;
 mod replay;
 mod run;
@@ -21,7 +21,7 @@ mod pager;
 mod subrender;
 // Where each patch of the title's code takes its table from: the profile, else built in.
 mod tables;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod translate;
 mod title_fixes;
 
@@ -144,6 +144,34 @@ enum Command {
     /// Run a captured frame's GPU work again without the title, with what
     /// it costs and experiments on it (docs/replay.md).
     Replay(replay::Replay),
+    /// Pre-translate shaders and compile host pipelines offline from captured
+    /// clean-room PSO blueprints (`<cache>/pipelines/blueprints/`), outside the title.
+    Prebuild {
+        /// Optional paths to scan for standalone raw DXBC compute shaders in
+        /// addition to captured blueprints.
+        paths: Vec<PathBuf>,
+        /// Positive worker thread count (default: logical cores).
+        #[arg(long)]
+        jobs: Option<NonZeroUsize>,
+        /// Build every captured pipeline (compute + graphics), not just early + compute.
+        #[arg(long)]
+        all: bool,
+        /// Only prebuild pipelines listed in early-pipelines.txt.
+        #[arg(long)]
+        early_only: bool,
+        /// Only prebuild compute pipelines.
+        #[arg(long)]
+        compute_only: bool,
+        /// Build at most N pipelines (useful for smoke testing).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Rebuild pipelines even if already recorded in prebuilt-metal-pipelines.txt.
+        #[arg(long)]
+        rebuild: bool,
+        /// Print captured blueprint and prebuild cache counts without compiling.
+        #[arg(long)]
+        status: bool,
+    },
     /// Show the resolved configuration and check it.
     Config,
     /// Check the host D3D12 device for mesh shaders and shader model 6.6.
@@ -218,14 +246,14 @@ fn main() -> Result<()> {
             cache: true,
             ..
         } => {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 translate::warm(paths, jobs.map(NonZeroUsize::get), pipelines)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = (paths, jobs, pipelines);
-                anyhow::bail!("translate needs a Windows host for now")
+                anyhow::bail!("translate needs a Windows or macOS host for now")
             }
         }
         Command::Translate {
@@ -272,6 +300,37 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Replay(options) => replay::run(options),
+        Command::Prebuild {
+            paths,
+            jobs,
+            all,
+            early_only,
+            compute_only,
+            limit,
+            rebuild,
+            status,
+        } => {
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                prebuild::run_blueprints(
+                    paths,
+                    jobs.map(NonZeroUsize::get),
+                    all,
+                    early_only,
+                    compute_only,
+                    limit,
+                    rebuild,
+                    status,
+                )
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                let _ = (paths, jobs, all, early_only, compute_only, limit, rebuild, status);
+                anyhow::bail!(
+                    "prebuild requires the Windows or macOS build"
+                )
+            }
+        }
         Command::Config => show_config(),
         Command::GpuCheck => gpu_check(),
     }

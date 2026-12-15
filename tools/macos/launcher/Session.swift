@@ -5,9 +5,9 @@ let root = Bundle.main.bundleURL.deletingLastPathComponent()
 let fm = FileManager.default
 let logs = root.appendingPathComponent("bench-logs")
 let shaderAdvice = """
-WinMac translates shaders from the game’s shader pack before play. The first scan can take several minutes. Later starts skip it when the pack and translation settings match.
+WinMac translates shaders from the game’s shader pack before play, pre-warming Metal IR and standalone compute pipelines. The first scan can take several minutes; later starts skip it when the pack and settings match.
 
-The in-game Pipelines counter tracks separate work. Metal builds pipelines as scenes load. The first few runs can be slow, and new effects can add more work later.
+Normal play also records pipeline blueprints in the background. You can use Graphics → Prebuild pipelines offline (or Capture & prebuild) to compile Metal pipelines outside the game and reduce in-game stutters.
 """
 
 @MainActor
@@ -82,11 +82,11 @@ final class Session: ObservableObject {
         if temporary, !running, let log { try? fm.removeItem(at: log) }
     }
 
-    func start(prepareRecent: Bool = false) {
+    func start(prepareRecent: Bool = false, prewarmMode: String? = nil) {
         guard !running else { return }
         if let issue = settings.problem(root: root) { error = issue; return }
         if checks.contains(where: { !$0.1 }) { error = "Missing components. See System for setup instructions."; return }
-        run(settings.process(root: root, prepareRecent: prepareRecent), setup: false)
+        run(settings.process(root: root, prepareRecent: prepareRecent, prewarmMode: prewarmMode), setup: false)
     }
 
     func setup() {
