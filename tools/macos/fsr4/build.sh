@@ -189,7 +189,8 @@ struct State {
         options.profile = mode == "full" ? fsr411::Profile::ExactFast
             : mode == "full-exact" ? fsr411::Profile::Exact
             : mode == "full-lossy" ? fsr411::Profile::Lossy : fsr411::Profile::Int8Lite;
-        options.backend = fsr411::Backend::Native;
+        options.backend = [q.device supportsFamily:static_cast<MTLGPUFamily>(1010)]
+            ? fsr411::Backend::Native : fsr411::Backend::Simd;
     }
 };
 

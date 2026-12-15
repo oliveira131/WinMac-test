@@ -1,7 +1,8 @@
 # Native FSR 4 for WinMac
 
 This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler on
-Apple GPU family 10 with Metal Performance Primitives. It uses the community
+Apple Silicon GPUs: it selects Metal Performance Primitives on Apple GPU family
+10 and SIMD on earlier supported families. It uses the community
 [Metal port at v3.2](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/tree/e9d12070dd9b81dc7ec1725368c71a4d3859a108)
 or [the native port at crossover-v4.8](https://github.com/pikandchute/fsr4-native-macos/tree/crossover-v4.8).
 The adapter verifies each supported source tree separately. Each version
@@ -76,8 +77,8 @@ output. A run that uses it logs `winmac_metal: first FSR 4 frame encoded
 | `full-lossy` | FSR 4.1.1 full, lossy | The 4.1.1 network with the port's lossy coefficients, which runs it on fewer frames |
 
 All five passed `smoke.sh` and encoded the game's frames at 1120 × 624 to
-1920 × 1080 on a 24 GB M5 Pro with no fallback and no GPU error. Their
-pictures and speeds have not been compared; in those short starts Lite held
+1920 × 1080 using the native backend on a 24 GB M5 Pro with no fallback and no
+GPU error. Their pictures and speeds have not been compared; in those short starts Lite held
 about 29 to 30 fps and the full models 26 to 29. The port's other profiles
 (Lite Lossy, Lossy 2) need weights it downloads separately and are not set up.
 
@@ -136,7 +137,8 @@ An existing spatial upscale draw and its dimensions alone cannot establish
 the temporal inputs. Verify depth, velocity, jitter and exposure at the scene
 resolve before adding any draw-specific dispatch. The wrapper only processes
 frames explicitly submitted by the bridge. Check for an encoded variant
-ending in `int8-mpp` and a successful command completion when testing a title.
+ending in `int8-mpp` (native) or `int8-simd` (SIMD) and a successful command
+completion when testing a title.
 
 ## Test coverage
 
@@ -158,7 +160,8 @@ The port's [runtime header](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos
 and [Lite session loader](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/blob/e9d12070dd9b81dc7ec1725368c71a4d3859a108/src/fsr412_session.inc)
 carry MIT notices. Preserve applicable notices when distributing builds.
 The `fsr411` namespace is shared by the port's 4.1.1 and 4.1.2 code. This
-adapter explicitly selects the 4.1.2 Lite model and native backend.
+adapter selects the 4.1.2 Lite model by default and chooses the native or SIMD
+backend according to GPU family.
 
 The [upstream model importer](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/blob/e9d12070dd9b81dc7ec1725368c71a4d3859a108/tools/fsr412_import_model.py)
 identifies a separate AMD driver data source. The runtime verifies the
