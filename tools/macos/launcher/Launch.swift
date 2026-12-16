@@ -54,8 +54,8 @@ let display = [
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
     Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX"),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
-    Option("PREWARM", "Shader cache", "1:Rescan before launch|only:Prepare only|0:Off",
-           "Prepare shaders before play when needed. Metal builds pipelines during gameplay."),
+    Option("PREWARM", "Shader cache", "1:Rescan before launch|full:Capture & prebuild before launch|only:Prepare only|0:Off",
+           "Prepare shaders, Metal IR, and compute pipelines before play. Capture & prebuild before launch scans pipelines, builds Metal archives, and warms remaining shaders in one window before starting the game."),
     Option("METAL_FPS_OVERLAY", "Frame rate and pipeline progress"),
     Option("METAL_HUD_SCALE", "Counter size", "1|2|3|4|5|6"),
     Option("SETTINGS_MENU", "In-game settings (F10)")
@@ -380,7 +380,7 @@ struct Settings: Codable {
         }
     }
 
-    func process(root: URL, prepareRecent: Bool = false) -> Process {
+    func process(root: URL, prepareRecent: Bool = false, prewarmMode: String? = nil) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
         p.executableURL = root.appendingPathComponent(arguments[0])
@@ -388,7 +388,11 @@ struct Settings: Codable {
         var base = Self.baseEnvironment
         for key in ignoredOverrides { base.removeValue(forKey: key) }
         var launch = base.merging(environment) { _, new in new }
-        if prepareRecent { launch["WINMAC_PREWARM"] = "recent" }
+        if let mode = prewarmMode {
+            launch["WINMAC_PREWARM"] = mode
+        } else if prepareRecent {
+            launch["WINMAC_PREWARM"] = "recent"
+        }
         p.environment = launch
         return p
     }
@@ -424,7 +428,13 @@ struct Settings: Codable {
         let dll = root.appendingPathComponent("\(dir)/\(win)/winmac_metal.dll")
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
         if let built = modified(dll) {
-            for source in ["tools/macos/metal-bridge.sh", "tools/macos/fsr4/build.sh"] {
+            for source in [
+                "tools/macos/metal-bridge.sh",
+                "tools/macos/fsr4/build.sh",
+                "tools/metal/bridge/mtl4-pipeline.h",
+                "tools/metal/bridge/msc-pool.h",
+                "tools/metal/bridge/msc-worker.c",
+            ] {
                 if let changed = modified(root.appendingPathComponent(source)), changed > built { return false }
             }
         }

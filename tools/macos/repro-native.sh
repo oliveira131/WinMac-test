@@ -32,7 +32,8 @@ case "${WINMAC_FSR4:-0}" in
             fi
             fsr_dll="$REPO/target/$fsr_dir/$fsr_win/winmac_metal.dll"
             fsr_stale=0
-            for src in "$REPO"/tools/metal/bridge/*.h "$REPO/tools/metal/fg-projection/projected.h" \
+            for src in "$REPO"/tools/metal/bridge/*.h "$REPO/tools/metal/bridge/msc-worker.c" \
+                       "$REPO/tools/metal/fg-projection/projected.h" \
                        "$REPO/tools/macos/metal-bridge.sh" "$REPO/tools/macos/fsr4/build.sh"; do
                 [ "$src" -nt "$fsr_dll" ] && fsr_stale=1
             done
@@ -81,8 +82,16 @@ else
     BRIDGE_DIR="${BRIDGE_DIR:-metal}"                       # a folder under target/ made by tools/macos/metal-bridge.sh
     d WINMAC_METAL_DLL "Z:$(echo "$REPO" | tr '/' '\\')\\target\\$BRIDGE_DIR\\x86_64-windows\\winmac_metal.dll"
     export WINEDLLPATH="$REPO/target/$BRIDGE_DIR:${WINEDLLPATH:-}"
-    d WINMAC_MSC_LIB "$REPO/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+    if [ -z "${WINMAC_MSC_LIB+x}" ]; then
+        _msc_default="$REPO/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+        if [ -n "${WINE:-}" ]; then
+            _msc_wine="$(dirname "$WINE")/../lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+            [ -f "$_msc_wine" ] && _msc_default="$_msc_wine"
+        fi
+        export WINMAC_MSC_LIB="$_msc_default"
+    fi
 fi
+d WINMAC_METAL_DYLIB "$REPO/target/$BRIDGE_DIR/arm64-unix/winmac_metal.dylib"
 d WINMAC_NATIVE_CLEAR_LOOPS 1
 d WINMAC_NATIVE_SSE4A 1
 d WINMAC_METAL_MEMLOG 1

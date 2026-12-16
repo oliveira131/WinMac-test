@@ -145,11 +145,21 @@ struct Launcher: View {
                         case .play: play
                         case .graphics:
                             options(display)
-                            Button("Prepare recent pipelines") {
-                                s.start(prepareRecent: true)
-                                if s.running { page = .session }
-                            }.disabled(s.running || s.needsSetup || s.settings.exe.isEmpty)
-                            Text("Uses previous play history to rebuild matching Metal pipelines. This can take several minutes and leaves your Play settings unchanged.")
+                            HStack(spacing: 10) {
+                                Button("Prebuild pipelines offline") {
+                                    s.start(prewarmMode: "prebuild")
+                                    if s.running { page = .session }
+                                }.disabled(s.running || s.needsSetup || s.settings.exe.isEmpty)
+                                Button("Capture & prebuild") {
+                                    s.start(prewarmMode: "capture")
+                                    if s.running { page = .session }
+                                }.disabled(s.running || s.needsSetup || s.settings.exe.isEmpty)
+                                Button("Prepare recent pipelines") {
+                                    s.start(prepareRecent: true)
+                                    if s.running { page = .session }
+                                }.disabled(s.running || s.needsSetup || s.settings.exe.isEmpty)
+                            }
+                            Text("Normal play passively records pipeline blueprints. Prebuild pipelines offline compiles your recent and compute Metal pipelines outside the game; Capture & prebuild runs a muted scan, builds Metal pipelines, and warms remaining shaders in one window without launching the game.")
                                 .foregroundStyle(.secondary)
                             heading("World detail")
                             options(world)

@@ -6,15 +6,25 @@
 //! the immediate samplers, and directly indexed heaps.
 
 use std::ffi::{CStr, CString};
+#[cfg(windows)]
 use std::sync::Arc;
 
+#[cfg(windows)]
 use winmac_shader::emit::root::{ParamKind, RootLayout, Visibility};
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D12::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{Interface, PCSTR};
+#[cfg(windows)]
+use windows::core::{BOOL, Interface, PCSTR};
+#[cfg(target_os = "macos")]
+use super::d3d12_types::*;
 
+#[cfg(windows)]
 use super::{Shader, Translated};
+#[cfg(windows)]
 use crate::host::host;
 
 /// A stream's graphics state, owned (the title's stream lives only for the
@@ -123,6 +133,7 @@ fn integer_format(f: DXGI_FORMAT) -> bool {
 /// first stage (vertex or mesh), the pixel stage and, when the pipeline has a
 /// geometry shader `gs`, its stage: by their ids. With `gs` the vertex stage is
 /// converted for geometry emulation (as an object function).
+#[cfg(windows)]
 fn native_stages(
     stages: &[(&std::sync::Arc<super::Shader>, D3D12_SHADER_VISIBILITY)],
     params: &[D3D12_ROOT_PARAMETER1],
@@ -298,6 +309,194 @@ impl GraphicsState {
         )
     }
 
+    /// Deterministic little-endian binary encoding of all `GraphicsState` fields
+    /// for offline PSO blueprint storage.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        let put_u8 = |o: &mut Vec<u8>, v: u8| o.push(v);
+        let put_u16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
+        let put_u32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
+        let put_i32 = |o: &mut Vec<u8>, v: i32| o.extend_from_slice(&v.to_le_bytes());
+
+        put_i32(out, self.blend.AlphaToCoverageEnable.0);
+        put_i32(out, self.blend.IndependentBlendEnable.0);
+        for rt in &self.blend.RenderTarget {
+            put_i32(out, rt.BlendEnable.0);
+            put_i32(out, rt.LogicOpEnable.0);
+            put_i32(out, rt.SrcBlend.0);
+            put_i32(out, rt.DestBlend.0);
+            put_i32(out, rt.BlendOp.0);
+            put_i32(out, rt.SrcBlendAlpha.0);
+            put_i32(out, rt.DestBlendAlpha.0);
+            put_i32(out, rt.BlendOpAlpha.0);
+            put_i32(out, rt.LogicOp.0);
+            put_u8(out, rt.RenderTargetWriteMask);
+        }
+        put_u32(out, self.sample_mask);
+
+        let r = &self.rasterizer;
+        put_i32(out, r.FillMode.0);
+        put_i32(out, r.CullMode.0);
+        put_i32(out, r.FrontCounterClockwise.0);
+        put_i32(out, r.DepthBias);
+        put_u32(out, r.DepthBiasClamp.to_bits());
+        put_u32(out, r.SlopeScaledDepthBias.to_bits());
+        put_i32(out, r.DepthClipEnable.0);
+        put_i32(out, r.MultisampleEnable.0);
+        put_i32(out, r.AntialiasedLineEnable.0);
+        put_u32(out, r.ForcedSampleCount);
+        put_i32(out, r.ConservativeRaster.0);
+
+        let d = &self.depth;
+        put_i32(out, d.DepthEnable.0);
+        put_i32(out, d.DepthWriteMask.0);
+        put_i32(out, d.DepthFunc.0);
+        put_i32(out, d.StencilEnable.0);
+        put_u8(out, d.StencilReadMask);
+        put_u8(out, d.StencilWriteMask);
+        for face in [&d.FrontFace, &d.BackFace] {
+            put_i32(out, face.StencilFailOp.0);
+            put_i32(out, face.StencilDepthFailOp.0);
+            put_i32(out, face.StencilPassOp.0);
+            put_i32(out, face.StencilFunc.0);
+        }
+        put_u8(out, u8::from(self.depth_bounds));
+        put_i32(out, self.strip_cut.0);
+        put_i32(out, self.topology.0);
+        put_u32(out, self.targets.NumRenderTargets);
+        for f in &self.targets.RTFormats {
+            put_i32(out, f.0);
+        }
+        put_i32(out, self.depth_format.0);
+        put_u32(out, self.samples.Count);
+        put_u32(out, self.samples.Quality);
+
+        let count = self.inputs.len().min(self.names.len());
+        put_u32(out, count as u32);
+        for (elem, name) in self.inputs.iter().zip(&self.names).take(count) {
+            let nb = name.as_bytes();
+            let nlen = nb.len().min(u16::MAX as usize);
+            put_u16(out, nlen as u16);
+            out.extend_from_slice(&nb[..nlen]);
+            put_u32(out, elem.SemanticIndex);
+            put_i32(out, elem.Format.0);
+            put_u32(out, elem.InputSlot);
+            put_u32(out, elem.AlignedByteOffset);
+            put_i32(out, elem.InputSlotClass.0);
+            put_u32(out, elem.InstanceDataStepRate);
+        }
+    }
+
+    /// Reconstructs a `GraphicsState` previously written by [`Self::encode`].
+    pub(crate) fn decode(bytes: &[u8]) -> Option<GraphicsState> {
+        let mut at = 0usize;
+        let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
+            let end = at.checked_add(n)?;
+            let slice = bytes.get(*at..end)?;
+            *at = end;
+            Some(slice)
+        };
+        let get_u8 = |at: &mut usize| -> Option<u8> { Some(take(at, 1)?[0]) };
+        let get_u16 = |at: &mut usize| -> Option<u16> {
+            Some(u16::from_le_bytes(take(at, 2)?.try_into().ok()?))
+        };
+        let get_u32 = |at: &mut usize| -> Option<u32> {
+            Some(u32::from_le_bytes(take(at, 4)?.try_into().ok()?))
+        };
+        let get_i32 = |at: &mut usize| -> Option<i32> {
+            Some(i32::from_le_bytes(take(at, 4)?.try_into().ok()?))
+        };
+
+        let mut g = GraphicsState::default();
+        g.blend.AlphaToCoverageEnable = BOOL(get_i32(&mut at)?);
+        g.blend.IndependentBlendEnable = BOOL(get_i32(&mut at)?);
+        for rt in &mut g.blend.RenderTarget {
+            rt.BlendEnable = BOOL(get_i32(&mut at)?);
+            rt.LogicOpEnable = BOOL(get_i32(&mut at)?);
+            rt.SrcBlend = D3D12_BLEND(get_i32(&mut at)?);
+            rt.DestBlend = D3D12_BLEND(get_i32(&mut at)?);
+            rt.BlendOp = D3D12_BLEND_OP(get_i32(&mut at)?);
+            rt.SrcBlendAlpha = D3D12_BLEND(get_i32(&mut at)?);
+            rt.DestBlendAlpha = D3D12_BLEND(get_i32(&mut at)?);
+            rt.BlendOpAlpha = D3D12_BLEND_OP(get_i32(&mut at)?);
+            rt.LogicOp = D3D12_LOGIC_OP(get_i32(&mut at)?);
+            rt.RenderTargetWriteMask = get_u8(&mut at)?;
+        }
+        g.sample_mask = get_u32(&mut at)?;
+
+        g.rasterizer.FillMode = D3D12_FILL_MODE(get_i32(&mut at)?);
+        g.rasterizer.CullMode = D3D12_CULL_MODE(get_i32(&mut at)?);
+        g.rasterizer.FrontCounterClockwise = BOOL(get_i32(&mut at)?);
+        g.rasterizer.DepthBias = get_i32(&mut at)?;
+        g.rasterizer.DepthBiasClamp = f32::from_bits(get_u32(&mut at)?);
+        g.rasterizer.SlopeScaledDepthBias = f32::from_bits(get_u32(&mut at)?);
+        g.rasterizer.DepthClipEnable = BOOL(get_i32(&mut at)?);
+        g.rasterizer.MultisampleEnable = BOOL(get_i32(&mut at)?);
+        g.rasterizer.AntialiasedLineEnable = BOOL(get_i32(&mut at)?);
+        g.rasterizer.ForcedSampleCount = get_u32(&mut at)?;
+        g.rasterizer.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE(get_i32(&mut at)?);
+
+        g.depth.DepthEnable = BOOL(get_i32(&mut at)?);
+        g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK(get_i32(&mut at)?);
+        g.depth.DepthFunc = D3D12_COMPARISON_FUNC(get_i32(&mut at)?);
+        g.depth.StencilEnable = BOOL(get_i32(&mut at)?);
+        g.depth.StencilReadMask = get_u8(&mut at)?;
+        g.depth.StencilWriteMask = get_u8(&mut at)?;
+        for face in [&mut g.depth.FrontFace, &mut g.depth.BackFace] {
+            face.StencilFailOp = D3D12_STENCIL_OP(get_i32(&mut at)?);
+            face.StencilDepthFailOp = D3D12_STENCIL_OP(get_i32(&mut at)?);
+            face.StencilPassOp = D3D12_STENCIL_OP(get_i32(&mut at)?);
+            face.StencilFunc = D3D12_COMPARISON_FUNC(get_i32(&mut at)?);
+        }
+        g.depth_bounds = get_u8(&mut at)? != 0;
+        g.strip_cut = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE(get_i32(&mut at)?);
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(get_i32(&mut at)?);
+        g.targets.NumRenderTargets = get_u32(&mut at)?;
+        for f in &mut g.targets.RTFormats {
+            f.0 = get_i32(&mut at)?;
+        }
+        g.depth_format = DXGI_FORMAT(get_i32(&mut at)?);
+        g.samples.Count = get_u32(&mut at)?;
+        g.samples.Quality = get_u32(&mut at)?;
+
+        let count = get_u32(&mut at)? as usize;
+        if count > 64 {
+            return None;
+        }
+        let mut names = Vec::with_capacity(count);
+        let mut raw_elems = Vec::with_capacity(count);
+        for _ in 0..count {
+            let nlen = get_u16(&mut at)? as usize;
+            let nb = take(&mut at, nlen)?;
+            names.push(CString::new(nb).ok()?);
+            let semantic_index = get_u32(&mut at)?;
+            let format = DXGI_FORMAT(get_i32(&mut at)?);
+            let slot = get_u32(&mut at)?;
+            let offset = get_u32(&mut at)?;
+            let class = D3D12_INPUT_CLASSIFICATION(get_i32(&mut at)?);
+            let step_rate = get_u32(&mut at)?;
+            raw_elems.push((semantic_index, format, slot, offset, class, step_rate));
+        }
+        if at != bytes.len() {
+            return None;
+        }
+        g.names = names;
+        g.inputs = raw_elems
+            .into_iter()
+            .zip(&g.names)
+            .map(|((idx, fmt, slot, off, class, rate), name)| D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(name.as_ptr().cast()),
+                SemanticIndex: idx,
+                Format: fmt,
+                InputSlot: slot,
+                AlignedByteOffset: off,
+                InputSlotClass: class,
+                InstanceDataStepRate: rate,
+            })
+            .collect();
+        Some(g)
+    }
+
+    #[cfg(windows)]
     fn depth_with_bounds(&self, host: &crate::host::Host) -> Option<D3D12_DEPTH_STENCIL_DESC1> {
         if !self.depth_bounds {
             return None;
@@ -382,6 +581,7 @@ pub(super) const RECTANGLES: i32 = 19;
 pub(super) const QUADS: i32 = 32;
 
 /// One stage of a host pipeline and where its bindings go.
+#[cfg(windows)]
 pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
     /// The root parameter of its user data, and its size in dwords.
@@ -398,6 +598,7 @@ pub(crate) struct Stage {
     pub(crate) view_addresses: Option<u32>,
 }
 
+#[cfg(windows)]
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
         self.shader
@@ -406,6 +607,7 @@ impl Stage {
     }
 }
 
+#[cfg(windows)]
 pub(crate) struct HostPipeline {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
@@ -448,6 +650,7 @@ pub(crate) struct HostPipeline {
 /// mesh pipeline over the output mark, the one made for the pair
 /// (`super::translate_linked`, with `WINMAC_MERGE_MESH_ROWS` as this run
 /// has it); and whether it is one made for the pipeline alone.
+#[cfg(windows)]
 pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<u8>, String>, bool)> {
     let shaders: Vec<Arc<Shader>> = stages
         .iter()
@@ -480,6 +683,7 @@ pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<
 }
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
+#[cfg(windows)]
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
     static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,6 +694,7 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+#[cfg(windows)]
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
@@ -949,6 +1154,7 @@ impl HostPipeline {
 
 /// The host's topology type: the console's rectangle and quad types draw
 /// as triangles on the host (see `draw`).
+#[cfg(windows)]
 fn host_topology(g: &GraphicsState) -> D3D12_PRIMITIVE_TOPOLOGY_TYPE {
     match g.topology.0 {
         RECTANGLES | QUADS => D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
@@ -957,11 +1163,13 @@ fn host_topology(g: &GraphicsState) -> D3D12_PRIMITIVE_TOPOLOGY_TYPE {
 }
 
 /// A stream subobject: its type, then its description, pointer-aligned.
+#[cfg(windows)]
 #[repr(C, align(8))]
 struct Sub<T>(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, T);
 
 /// What a vertex pipeline's stream has in place of the mesh shader (the
 /// geometry shader is the rectangle lists' one, or empty).
+#[cfg(windows)]
 #[repr(C)]
 struct VertexStream {
     vs: Sub<D3D12_SHADER_BYTECODE>,
@@ -971,6 +1179,7 @@ struct VertexStream {
 }
 
 /// The stream form used by mesh pipelines and vertex pipelines with depth bounds.
+#[cfg(windows)]
 fn stream_pipeline<S, D>(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
@@ -1026,6 +1235,7 @@ fn stream_pipeline<S, D>(
 }
 
 /// The bytes of shader code (none for an absent stage).
+#[cfg(windows)]
 fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
     if code.pShaderBytecode.is_null() {
         return Vec::new();
@@ -1036,6 +1246,7 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
 }
 
 /// A [`RootLayout`]'s D3D12 parameters and static samplers.
+#[cfg(windows)]
 fn d3d12_root(layout: &RootLayout) -> (Vec<D3D12_ROOT_PARAMETER1>, Vec<D3D12_STATIC_SAMPLER_DESC>) {
     let params = layout
         .params
@@ -1095,6 +1306,7 @@ fn d3d12_root(layout: &RootLayout) -> (Vec<D3D12_ROOT_PARAMETER1>, Vec<D3D12_STA
     (params, samplers)
 }
 
+#[cfg(windows)]
 fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
@@ -1146,6 +1358,7 @@ fn root_signature(
 /// (measured on D3DMetal): per vertex, clip/cull distances, position, then
 /// remaining outputs in signature order, aligned to own size; same for
 /// primitives; multiplied by declared max counts.
+#[cfg(windows)]
 pub(crate) fn metal_mesh_bytes(dxil: &[u8]) -> Option<u32> {
     let u32_at = |b: &[u8], at: usize| {
         b.get(at..at + 4)
@@ -1315,5 +1528,90 @@ mod tests {
             element(DXGI_FORMAT_R32_FLOAT, D3D12_APPEND_ALIGNED_ELEMENT),
         ];
         let _ = offsets(&inputs);
+    }
+
+    #[test]
+    fn graphics_state_encode_decode_round_trips_describe() {
+        let mut g = GraphicsState::default();
+        g.blend.IndependentBlendEnable = true.into();
+        g.blend.RenderTarget[0].BlendEnable = true.into();
+        g.blend.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        g.blend.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        g.blend.RenderTarget[0].RenderTargetWriteMask = 0x7;
+        g.sample_mask = 0x00ff_ffff;
+        g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+        g.rasterizer.SlopeScaledDepthBias = 1.75;
+        g.depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        g.depth.StencilEnable = true.into();
+        g.depth_bounds = true;
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g.targets.NumRenderTargets = 2;
+        g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.targets.RTFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        g.depth_format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        g.samples = DXGI_SAMPLE_DESC { Count: 4, Quality: 1 };
+        let name = CString::new("TEXCOORD").unwrap();
+        let elem = D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(name.as_ptr().cast()),
+            SemanticIndex: 2,
+            Format: DXGI_FORMAT_R32G32_FLOAT,
+            InputSlot: 1,
+            AlignedByteOffset: 8,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
+            InstanceDataStepRate: 3,
+        };
+        g.names = vec![name];
+        g.inputs = vec![elem];
+
+        let mut bytes = Vec::new();
+        g.encode(&mut bytes);
+        let decoded = GraphicsState::decode(&bytes).expect("valid encoding");
+        assert_eq!(decoded.describe(), g.describe());
+        assert!(GraphicsState::decode(&bytes[..bytes.len() - 1]).is_none());
+    }
+
+    /// Ensures `GraphicsState::describe()` (and therefore `early-pipelines.txt`
+    /// and `prebuilt-metal-pipelines.txt` keys) matches byte-for-byte between
+    /// `windows` (`windows 0.62.2`) and native macOS (`d3d12_types`).
+    #[test]
+    fn graphics_state_describe_matches_windows_golden() {
+        let mut g = GraphicsState::default();
+        g.blend.IndependentBlendEnable = true.into();
+        g.blend.RenderTarget[0].BlendEnable = true.into();
+        g.blend.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        g.blend.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        g.blend.RenderTarget[0].RenderTargetWriteMask = 0x7;
+        g.sample_mask = 0x00ff_ffff;
+        g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+        g.rasterizer.SlopeScaledDepthBias = 1.75;
+        g.depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        g.depth.StencilEnable = true.into();
+        g.depth_bounds = true;
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g.targets.NumRenderTargets = 2;
+        g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.targets.RTFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        g.depth_format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        g.samples = DXGI_SAMPLE_DESC { Count: 4, Quality: 1 };
+        let name = CString::new("TEXCOORD").unwrap();
+        let elem = D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(name.as_ptr().cast()),
+            SemanticIndex: 2,
+            Format: DXGI_FORMAT_R32G32_FLOAT,
+            InputSlot: 1,
+            AlignedByteOffset: 8,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
+            InstanceDataStepRate: 3,
+        };
+        g.names = vec![name];
+        g.inputs = vec![elem];
+
+        let desc = g.describe();
+        let digest = blake3::hash(desc.as_bytes()).to_hex().to_string();
+        assert_eq!(
+            digest,
+            "64a0d9ed6e1939fd439be637c70ed336dd7fa8251dc80f3c64d4e8ade1dbcc7a",
+            "describe() mismatch; actual={desc}"
+        );
     }
 }
