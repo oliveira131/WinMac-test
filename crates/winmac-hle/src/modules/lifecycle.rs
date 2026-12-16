@@ -125,6 +125,8 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let top = parent.is_null();
+    let hidden = hide_window();
+    let create_style = if hidden { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (a top-level window
     // made message-only).
     let hwnd = unsafe {
@@ -132,7 +134,7 @@ pub extern "system" fn CreateWindowExW(
             ex_style,
             class,
             name,
-            style,
+            create_style,
             x,
             y,
             width,
@@ -144,7 +146,7 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
-    if top {
+    if top && !hidden {
         stand_in(hwnd, ex_style, style, x, y, width, height);
     }
     hwnd
@@ -166,6 +168,8 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let top = parent.is_null();
+    let hidden = hide_window();
+    let create_style = if hidden { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (a top-level window
     // made message-only).
     let hwnd = unsafe {
@@ -173,7 +177,7 @@ pub extern "system" fn CreateWindowExA(
             ex_style,
             class,
             name,
-            style,
+            create_style,
             x,
             y,
             width,
@@ -185,7 +189,7 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
-    if top {
+    if top && !hidden {
         stand_in(hwnd, ex_style, style, x, y, width, height);
     }
     hwnd
@@ -407,6 +411,16 @@ fn secondary_work_area() -> Option<RECT> {
     areas.pop().flatten()
 }
 
+/// Whether the title's stand-in window should stay hidden (used during
+/// headless clean-room PSO blueprint capture so no blank window appears).
+fn hide_window() -> bool {
+    static HIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HIDE.get_or_init(|| {
+        std::env::var("WINMAC_PSO_CAPTURE_ONLY").as_deref() == Ok("1")
+            || std::env::var("WINMAC_HIDE_WINDOW").as_deref() == Ok("1")
+    })
+}
+
 /// The stand-in window for `stand_in`, on the calling thread.
 fn make_stand_in(
     text: &[u16],
@@ -417,6 +431,11 @@ fn make_stand_in(
 ) -> HWND {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     const CLASS: PCWSTR = w!("WinMac.title");
+    let style = if hide_window() {
+        style & !wm::WS_VISIBLE
+    } else {
+        style
+    };
     // SAFETY: registers our class (again is harmless) and creates a window
     // of it; `text` is NUL-terminated.
     unsafe {
@@ -505,6 +524,9 @@ fn stand_in_of(hwnd: HWND) -> HWND {
 /// A title shows its window: shows the stand-in instead. Returns whether it
 /// was visible before, as `ShowWindow` does.
 pub extern "system" fn ShowWindow(hwnd: HWND, command: i32) -> i32 {
+    if hide_window() {
+        return 1;
+    }
     let window = stand_in_of(hwnd);
     let target = if window.is_null() { hwnd } else { window };
     // SAFETY: the title's window, or our stand-in for it, whose thread

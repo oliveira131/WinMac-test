@@ -179,13 +179,7 @@ fn screen_pass(shaders: &[Arc<Shader>], graphics: Option<&GraphicsState>) -> boo
 /// What identifies a title pipeline across runs: its shader containers
 /// and graphics state.
 pub(crate) fn key(shaders: &[Arc<Shader>], graphics: Option<&GraphicsState>) -> String {
-    let mut key = blake3::Hasher::new();
-    for s in shaders {
-        key.update(s.stage.as_bytes());
-        key.update(s.hash.as_bytes());
-    }
-    key.update(graphics.map(|g| g.describe()).unwrap_or_default().as_bytes());
-    key.finalize().to_hex()[..32].to_owned()
+    super::pipeline_key(shaders, graphics)
 }
 
 /// Why a pipeline has no host pipeline (diagnostics): its shaders that do
@@ -325,6 +319,21 @@ pub(crate) fn waiting() -> u64 {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// `WINMAC_PSO_CAPTURE_ONLY=1`: skip eager creation-time compilation so a
+/// fast Phase-1 capture pass records PSO blueprints and hands compilation off
+/// to offline `winmac prebuild` without stalling in-game.
+fn capture_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_PSO_CAPTURE_ONLY").as_deref() == Ok("1"))
+}
+
+/// `WINMAC_PIPELINE_SKIP=1`: skip compiling/waiting on draws during a
+/// blueprint capture pass (still notes `used` keys).
+fn pipeline_skip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_PIPELINE_SKIP").as_deref() == Ok("1"))
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
@@ -334,6 +343,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
         #[cfg(feature = "diagnostics")]
         log("used", &p.key, String::new);
+    }
+    if pipeline_skip() {
+        return None;
     }
     if p.made.get().is_none() {
         start(p, true);
@@ -394,6 +406,9 @@ fn enqueue(p: &Pending, now: bool) -> Option<bool> {
 /// run drew with it (during loading, so the world's first frames find it).
 pub(crate) fn early(p: &Arc<Pending>) {
     super::library::note_created(&p.key);
+    if capture_only() {
+        return;
+    }
     if p.made.get().is_none() && !p.shaders.is_empty() && super::library::wanted_early(&p.key) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         p.early.store(true, Ordering::Relaxed);

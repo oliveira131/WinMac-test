@@ -138,18 +138,21 @@ version_out=$(tools/macos/winmac.sh --version) || {
   [[ -n "$version_out" ]] && print -r -- "$version_out" >&2
   die "WinMac failed to build or start under Wine. Run tools/macos/winmac.sh --version to see why"
 }
+# Native ARM64 CLI for zero-Wine offline shader warming and pipeline prebuilding.
+cargo build --quiet --release -p winmac || echo "Native ARM64 prebuilder build failed; offline prebuild will fall back to Wine." >&2
 
 # 8. The bridge to Metal for the native backend (tools/macos/repro-native.sh). Built
-# again when the bridge or its interpolation kernels change.
+# again when the bridge, its helpers, or its interpolation kernels change.
 bridge_stale() {
   local src
-  for src in tools/macos/metal-bridge.sh tools/metal/bridge/*.h tools/metal/fg-projection/projected.h; do
+  for src in tools/macos/metal-bridge.sh tools/metal/bridge/*.h tools/metal/bridge/msc-worker.c tools/metal/fg-projection/projected.h; do
     [[ $src -nt $1 ]] && return 0
   done
   return 1
 }
 bridge=target/metal/x86_64-windows/winmac_metal.dll
-if [[ ! -f $bridge ]] || bridge_stale "$bridge"; then
+bridge_arm64=target/metal/arm64-unix/winmac_metal.dylib
+if [[ ! -f $bridge || ! -f $bridge_arm64 ]] || bridge_stale "$bridge"; then
   say "building the Metal bridge"
   mingw_cc="$BREW/bin/x86_64-w64-mingw32-gcc"
   [[ -x $mingw_cc ]] || die "no $mingw_cc: brew install mingw-w64 and run ./setup.sh again"

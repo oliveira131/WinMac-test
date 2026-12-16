@@ -16,9 +16,10 @@ cp setup.sh .winmac-root "$live/"
 touch "$live/WinMac.app/old" "$live/tools/local" "$live/winmac.toml" "$live/target/save"
 if command -v x86_64-w64-mingw32-gcc >/dev/null; then
     cp tools/macos/metal-bridge.sh "$stage/tools/macos/"
-    mkdir -p "$stage/tools/metal/"{bridge,frame-replay}
+    mkdir -p "$stage/tools/metal/"{bridge,frame-replay,fg-projection}
     cp tools/metal/frame-replay/frame-capture.h "$stage/tools/metal/frame-replay/"
-    cp tools/metal/bridge/{shadow-blur,hair-exchange}.h "$stage/tools/metal/bridge/"
+    cp tools/metal/fg-projection/projected.h "$stage/tools/metal/fg-projection/"
+    cp tools/metal/bridge/{shadow-blur,hair-exchange,mtl4-pipeline,msc-pool}.h tools/metal/bridge/msc-worker.c "$stage/tools/metal/bridge/"
     mkdir "$live/target/metal"
     # An installed FSR 4 bridge is built again too (where its runtime folder is on this Mac).
     if [[ -d "$HOME/Library/Application Support/fsr4-native-macos/src" ]]; then
