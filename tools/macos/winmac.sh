@@ -152,6 +152,18 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --execute ] && [ "${WINMAC_GPU:-}" = metal
         *) echo "Expected WINMAC_PREWARM=auto, 0, 1, only or recent" >&2; exit 2 ;;
     esac
 fi
+### Pipeline?
+if [ "${WINMAC_PREWARM_PIPELINES:-0}" = 1 ]; then
+  if [ -n "${WINMAC_METAL_NO_CACHE+x}" ] || [ "${WINMAC_METAL_CACHE:-}" = 0 ]; then
+    echo "Skipping pipeline preparation with caching disabled" >&2
+  else
+    p_jobs=${WINMAC_PREWARM_JOBS:-4}
+    p_pack=$(printf '%s' "$3" | tr '\\' '/')
+    p_pack="${p_pack%/*}/shaders.rpf"
+    "$WINE" "$target_dir/$TARGET/release/winmac.exe" translate --cache --pipelines --jobs "$p_jobs" "$p_pack" ||
+      echo "Pipeline preparation failed. Continuing to launch." >&2
+  fi
+fi
 set --  "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$@"
 if [ "${WINMAC_METAL:-0}" = 1 ]; then
     cargo build --quiet --release -p winmac-metal-host --target x86_64-apple-darwin
