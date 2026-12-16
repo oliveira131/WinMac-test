@@ -227,6 +227,7 @@ struct State {
     // frame is encoded, three failures in a row leave one try in 300 frames.
     unsigned failures = 0, waited = 0;
     bool encoded = false;
+    uint32_t lastInWidth = 0, lastInHeight = 0, lastOutWidth = 0, lastOutHeight = 0;
 
     State(id<MTLCommandQueue> q, const std::string &root, const std::string &mode)
         : queue(q), runtime(q.device, root, root + "/build") {
@@ -383,6 +384,13 @@ int encode(id<MTLCommandBuffer> cb, const WinMacFSR4Frame &f) {
         return skip(error.c_str());
     }
     s.encoded = true;
+    if (s.lastInWidth != f.inWidth || s.lastInHeight != f.inHeight ||
+        s.lastOutWidth != f.outWidth || s.lastOutHeight != f.outHeight) {
+        s.lastInWidth = f.inWidth; s.lastInHeight = f.inHeight;
+        s.lastOutWidth = f.outWidth; s.lastOutHeight = f.outHeight;
+        fprintf(stderr, "winmac_fsr4: encoded resolution %ux%u -> %ux%u\n",
+                f.inWidth, f.inHeight, f.outWidth, f.outHeight);
+    }
     static std::string last;
     if (last != s.view.variantKey) {
         last = s.view.variantKey;

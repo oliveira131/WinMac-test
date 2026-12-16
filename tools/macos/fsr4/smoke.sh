@@ -1,6 +1,11 @@
 #!/bin/sh
 # Synthetic, windowless GPU functional check with independent input and output.
 set -eu
+case "${1:-1080}" in
+    1080|720) size=${1:-1080} ;;
+    *) echo "usage: $0 [1080|720]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then echo "usage: $0 [1080|720]" >&2; exit 2; fi
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -29,14 +34,17 @@ static id<MTLTexture> tex(id<MTLDevice> d, MTLPixelFormat format, int w, int h) 
     return [d newTextureWithDescriptor:desc];
 }
 
-int main() {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        CHECK(argc == 2);
         id<MTLDevice> d = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> q = [d newCommandQueue];
         CHECK(q);
-        constexpr int W=1280, H=720, OW=1920, OH=1080;
+        const bool output720 = !strcmp(argv[1], "720");
+        const int W = output720 ? 736 : 1280, H = output720 ? 416 : 720;
+        const int OW = output720 ? 1280 : 1920, OH = output720 ? 720 : 1080;
         const std::string mode = getenv("WINMAC_FSR4");
-        fprintf(stderr, "Testing %s on %s\n", mode.c_str(), d.name.UTF8String);
+        fprintf(stderr, "Testing %s on %s: %dx%d -> %dx%d\n", mode.c_str(), d.name.UTF8String, W, H, OW, OH);
         id<MTLTexture> color = tex(d, MTLPixelFormatRGBA16Float, W, H);
         id<MTLTexture> depth = tex(d, MTLPixelFormatR32Float, W, H);
         id<MTLTexture> motion = tex(d, MTLPixelFormatRG16Float, W, H);
@@ -151,4 +159,4 @@ int main() {
 PROBE
 /usr/bin/codesign --force --sign - "$tmp/probe"
 /usr/bin/codesign --verify "$tmp/probe"
-"$tmp/probe"
+"$tmp/probe" "$size"

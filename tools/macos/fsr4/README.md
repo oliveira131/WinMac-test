@@ -88,10 +88,18 @@ MetalFX temporal upscales.
 
 FSR 4 takes MetalFX temporal's place on the title's own FidelityFX upscale,
 with the same color, depth, motion and jitter, at whatever render size is set
-(`WINMAC_UPSCALER_MODE`; Balanced by default). The graphs are for 1920 × 1080
-output. A run that uses it logs `winmac_metal: first FSR 4 frame encoded
-<render size> -> 1920x1080`; a frame the adapter refuses logs
+(`WINMAC_UPSCALER_MODE`; Balanced by default). The port selects its 1080-tier
+graphs for outputs up to 1920 × 1080, including 1280 × 720. The latter is
+experimental and has not been validated in the game. A run that uses it logs
+`winmac_fsr4: encoded resolution <render size> -> <output size>`; a frame the adapter refuses logs
 `winmac_fsr4: fallback (<reason>)` and MetalFX temporal upscales it.
+
+For experimental 720p output, set `WINMAC_OUTPUT=1280x720` with `WINMAC_FSR4=1`
+or `412`. Check the encoded resolution in the log: the intended output is
+`1280x720`. If FSR is refused or a GPU command fails, use the fallback log to
+diagnose it. The standalone GPU check also accepts `sh tools/macos/fsr4/smoke.sh 720`
+for a synthetic 736×416 to 1280×720 run; the default check remains 1080p.
+Changing output size may require new shader translations.
 
 ### Modes (`WINMAC_FSR4_MODE`)
 
