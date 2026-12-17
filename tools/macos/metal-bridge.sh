@@ -115,6 +115,7 @@ PROBE
 #import <QuartzCore/CAMetalLayer.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <mach/mach.h>
 #include <math.h>
 #include <mach/mach_time.h>
@@ -126,6 +127,7 @@ PROBE
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <dirent.h>
 
@@ -469,6 +471,20 @@ static void say_memory(const char *when)
 // WINMAC_METAL_CPU_TIMES=1: time spent waiting for the residency lock and adding in make_resident, and committing the set in submit.
 static _Atomic u64 rs_ns[4], rs_n[4];
 static _Atomic u64 submit_split_ns[4], submit_split_n, submit_split_failed;
+static os_unfair_lock encode_thread_lock = OS_UNFAIR_LOCK_INIT;
+static u64 encode_thread_ns, encode_wall_ns, encode_thread_n, encode_thread_failed;
+static int thread_cpu_ns(u64 *ns)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) {
+        static _Atomic int reported;
+        if (!atomic_exchange(&reported, 1))
+            fprintf(stderr, "winmac_metal: thread CPU clock failed: %s\n", strerror(errno));
+        return 0;
+    }
+    *ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec;
+    return 1;
+}
 static int ct_on(void)
 {
     static dispatch_once_t once;
@@ -6228,6 +6244,8 @@ static NTSTATUS submit(void *p)
         // waits are ordered as encoded (see `present`).
         pthread_mutex_lock(&submit_lock);
         u64 split_locked = profile_cpu ? now_ns() : 0;
+        u64 encode_cpu_start = 0;
+        int encode_cpu_valid = profile_cpu && thread_cpu_ns(&encode_cpu_start);
         if (fg_composite_target && !fg_read_only_tail(w, 0, a->words)) fg_composite_target = nil;
         id<MTLCommandBuffer> commands = nil;
         // WINMAC_METAL_ERROR_ENCODERS: the encoders' states kept for an error, and what is noted for a labelled one.
@@ -8236,6 +8254,8 @@ static NTSTATUS submit(void *p)
             if (profile_cpu) atomic_fetch_add(&submit_split_failed, 1);
             return 0;
         }
+        u64 encode_cpu_end = 0;
+        int encode_cpu_done = encode_cpu_valid && thread_cpu_ns(&encode_cpu_end);
         u64 split_encoded = profile_cpu ? now_ns() : 0;
         os_unfair_lock_lock(&residency_lock);
         drain_pending_residency();
@@ -8307,6 +8327,17 @@ static NTSTATUS submit(void *p)
         u64 split_done = profile_cpu ? now_ns() : 0;
         pthread_mutex_unlock(&submit_lock);
         if (profile_cpu) {
+            os_unfair_lock_lock(&encode_thread_lock);
+            if (encode_cpu_done && encode_cpu_end >= encode_cpu_start) {
+                encode_thread_ns += encode_cpu_end - encode_cpu_start;
+                encode_wall_ns += split_encoded - split_locked;
+                encode_thread_n++;
+            } else {
+                if (encode_cpu_done)
+                    fprintf(stderr, "winmac_metal: thread CPU clock moved backwards\n");
+                encode_thread_failed++;
+            }
+            os_unfair_lock_unlock(&encode_thread_lock);
             atomic_fetch_add(&submit_split_ns[0], split_locked - split_start);
             atomic_fetch_add(&submit_split_ns[1], split_encoded - split_locked);
             atomic_fetch_add(&submit_split_ns[2], split_commit - split_encoded);
@@ -8941,6 +8972,11 @@ static void ct_note(int i, u64 ns)
                   atomic_exchange(&submit_split_ns[0], 0) / 1000000, atomic_exchange(&submit_split_ns[1], 0) / 1000000,
                   atomic_exchange(&submit_split_ns[2], 0) / 1000000, atomic_exchange(&submit_split_ns[3], 0) / 1000000,
                   atomic_exchange(&submit_split_n, 0), atomic_exchange(&submit_split_failed, 0));
+    os_unfair_lock_lock(&encode_thread_lock);
+    n += snprintf(line + n, sizeof line - n, " | encode thread: cpu %llu ms wall %llu ms/%llu unavailable %llu",
+                  encode_thread_ns / 1000000, encode_wall_ns / 1000000, encode_thread_n, encode_thread_failed);
+    encode_thread_ns = encode_wall_ns = encode_thread_n = encode_thread_failed = 0;
+    os_unfair_lock_unlock(&encode_thread_lock);
     n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
                   atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
     n += snprintf(line + n, sizeof line - n, " | indirect dispatches: direct %llu clamped %llu in %llu clamp batches, %llu encoders ended for a direct one (%llu switch only)",
