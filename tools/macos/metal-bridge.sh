@@ -473,8 +473,11 @@ static _Atomic u64 rs_ns[4], rs_n[4];
 static _Atomic u64 submit_split_ns[4], submit_split_n, submit_split_failed;
 static os_unfair_lock encode_thread_lock = OS_UNFAIR_LOCK_INIT;
 static u64 encode_thread_ns, encode_mach_ns, encode_wall_ns, encode_thread_n, encode_thread_failed;
-struct thread_cpu_sample { u64 clock_ns, mach_ns; };
-static int thread_cpu_sample(struct thread_cpu_sample *sample)
+enum { ENCODE_SAMPLE_KINDS = 45 };
+struct encode_sample_totals { u64 cpu_ns, wall_ns, count; };
+static struct encode_sample_totals encode_samples[ENCODE_SAMPLE_KINDS];
+static u64 encode_sample_failed;
+static int thread_mach_ns(u64 *ns)
 {
     thread_basic_info_data_t info;
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
@@ -486,6 +489,14 @@ static int thread_cpu_sample(struct thread_cpu_sample *sample)
             fprintf(stderr, "winmac_metal: thread CPU Mach query failed: kr %d count %u\n", kr, count);
         return 0;
     }
+    *ns = ((u64)info.user_time.seconds + (u64)info.system_time.seconds) * 1000000000ull
+        + ((u64)info.user_time.microseconds + (u64)info.system_time.microseconds) * 1000ull;
+    return 1;
+}
+struct thread_cpu_sample { u64 clock_ns, mach_ns; };
+static int thread_cpu_sample(struct thread_cpu_sample *sample)
+{
+    if (!thread_mach_ns(&sample->mach_ns)) return 0;
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) {
         int error = errno;
@@ -495,8 +506,6 @@ static int thread_cpu_sample(struct thread_cpu_sample *sample)
         return 0;
     }
     sample->clock_ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec;
-    sample->mach_ns = ((u64)info.user_time.seconds + (u64)info.system_time.seconds) * 1000000000ull
-                    + ((u64)info.user_time.microseconds + (u64)info.system_time.microseconds) * 1000ull;
     return 1;
 }
 static int ct_on(void)
@@ -504,6 +513,13 @@ static int ct_on(void)
     static dispatch_once_t once;
     static int on;
     dispatch_once(&once, ^{ on = getenv("WINMAC_METAL_CPU_TIMES") != NULL; });
+    return on;
+}
+static int encode_sample_on(void)
+{
+    static dispatch_once_t once;
+    static int on;
+    dispatch_once(&once, ^{ const char *v = getenv("WINMAC_METAL_ENCODE_SAMPLE"); on = v && !strcmp(v, "1"); });
     return on;
 }
 
@@ -6253,6 +6269,10 @@ static NTSTATUS submit(void *p)
     @autoreleasepool {
         const u64 *w = (const u64 *)(uintptr_t)a->stream;
         const int profile_cpu = ct_on();
+        const int profile_commands = profile_cpu && encode_sample_on();
+        struct encode_sample_totals sampled[ENCODE_SAMPLE_KINDS];
+        u64 sample_failed = 0;
+        if (profile_commands) memset(sampled, 0, sizeof sampled);
         u64 split_start = profile_cpu ? now_ns() : 0;
         // Encoded and committed under the submit lock, in one piece: fence
         // waits are ordered as encoded (see `present`).
@@ -6579,11 +6599,25 @@ static NTSTATUS submit(void *p)
         const u64 *cur_begin = NULL, *prev_begin = NULL;
         const u64 *depth_gather = NULL;
         int adj = 0, adj_bar = 0;
+        // Protected by submit_lock; randomized sampling avoids periodic command patterns.
+        static u64 sample_random = 0x9e3779b97f4a7c15ull;
         while (at < a->words) {
             u64 header = w[at];
             u64 kind = header & 0xffff, len = (header >> 16) & 0xffff;
             if (len == 0 || at + len > a->words) { ok = 0; break; }
             const u64 *o = w + at + 1;
+            int sample = 0;
+            u64 sample_cpu_start = 0, sample_wall_start = 0;
+            if (profile_commands && kind < ENCODE_SAMPLE_KINDS) {
+                sample_random ^= sample_random << 13;
+                sample_random ^= sample_random >> 7;
+                sample_random ^= sample_random << 17;
+                sample = (sample_random & 127) == 0;
+                if (sample) {
+                    sample_wall_start = now_ns();
+                    if (!thread_mach_ns(&sample_cpu_start)) { sample_failed++; sample = 0; }
+                }
+            }
             if (profile_cpu && kind != K_PASS && kind != K_END_PASS) {
                 if (adj && kind == K_BARRIER) { if (!adj_bar) atomic_fetch_add(&bp_bar, 1); adj_bar = 1; }
                 else { adj = 0; adj_bar = 0; }
@@ -8235,6 +8269,19 @@ static NTSTATUS submit(void *p)
             default:
                 ok = 0;
             }
+            if (sample) {
+                u64 sample_cpu_end;
+                int valid = thread_mach_ns(&sample_cpu_end);
+                u64 sample_wall_end = now_ns();
+                if (valid && sample_cpu_end >= sample_cpu_start) {
+                    sampled[kind].cpu_ns += sample_cpu_end - sample_cpu_start;
+                    sampled[kind].wall_ns += sample_wall_end - sample_wall_start;
+                    sampled[kind].count++;
+                } else {
+                    if (valid) fprintf(stderr, "winmac_metal: sampled thread CPU counter moved backwards\n");
+                    sample_failed++;
+                }
+            }
             if (!ok) break;
             at += len;
         }
@@ -8353,6 +8400,14 @@ static NTSTATUS submit(void *p)
                     fprintf(stderr, "winmac_metal: thread CPU counter moved backwards (clock %llu -> %llu, Mach %llu -> %llu)\n",
                             encode_cpu_start.clock_ns, encode_cpu_end.clock_ns, encode_cpu_start.mach_ns, encode_cpu_end.mach_ns);
                 encode_thread_failed++;
+            }
+            if (profile_commands) {
+                for (int k = 0; k < ENCODE_SAMPLE_KINDS; k++) {
+                    encode_samples[k].cpu_ns += sampled[k].cpu_ns;
+                    encode_samples[k].wall_ns += sampled[k].wall_ns;
+                    encode_samples[k].count += sampled[k].count;
+                }
+                encode_sample_failed += sample_failed;
             }
             os_unfair_lock_unlock(&encode_thread_lock);
             atomic_fetch_add(&submit_split_ns[0], split_locked - split_start);
@@ -8989,10 +9044,16 @@ static void ct_note(int i, u64 ns)
                   atomic_exchange(&submit_split_ns[0], 0) / 1000000, atomic_exchange(&submit_split_ns[1], 0) / 1000000,
                   atomic_exchange(&submit_split_ns[2], 0) / 1000000, atomic_exchange(&submit_split_ns[3], 0) / 1000000,
                   atomic_exchange(&submit_split_n, 0), atomic_exchange(&submit_split_failed, 0));
+    struct encode_sample_totals samples[ENCODE_SAMPLE_KINDS];
+    u64 samples_failed;
     os_unfair_lock_lock(&encode_thread_lock);
     n += snprintf(line + n, sizeof line - n, " | encode thread: cpu %llu ms mach %llu ms wall %llu ms/%llu unavailable %llu",
                   encode_thread_ns / 1000000, encode_mach_ns / 1000000, encode_wall_ns / 1000000, encode_thread_n, encode_thread_failed);
     encode_thread_ns = encode_mach_ns = encode_wall_ns = encode_thread_n = encode_thread_failed = 0;
+    memcpy(samples, encode_samples, sizeof samples);
+    memset(encode_samples, 0, sizeof encode_samples);
+    samples_failed = encode_sample_failed;
+    encode_sample_failed = 0;
     os_unfair_lock_unlock(&encode_thread_lock);
     n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
                   atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
@@ -9011,6 +9072,13 @@ static void ct_note(int i, u64 ns)
     snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
              atomic_exchange(&gap_late_ns, 0) / 1000000, atomic_exchange(&scratch_skips, 0), atomic_exchange(&scratch_saved, 0) / 1024);
     fprintf(stderr, "%s\n", line);
+    if (encode_sample_on()) {
+        fprintf(stderr, "winmac_metal: encode samples (5 s, 1/128): unavailable %llu\n", samples_failed);
+        for (int k = 0; k < ENCODE_SAMPLE_KINDS; k++)
+            if (samples[k].count)
+                fprintf(stderr, "winmac_metal: encode sample kind %d: mach %llu us wall %llu us samples %llu\n",
+                        k, samples[k].cpu_ns / 1000, samples[k].wall_ns / 1000, samples[k].count);
+    }
 }
 // WINMAC_METAL_COMMIT_LOG=1 (with WINMAC_METAL_HITCH_MS): a line for each call of 5 ms or more but the wait for a
 // serial (its number, ms, when it ended in the commits' clock, its thread), to set beside the long commits.
