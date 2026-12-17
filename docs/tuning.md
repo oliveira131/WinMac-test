@@ -65,9 +65,9 @@ is an example, not a measured target. To try a fixed clock instead, use `WINMAC_
 That override replaces the title's requested rate even when it is lower. The thermal ceiling never
 raises the rate set by the title or by `WINMAC_FRAME_HZ`.
 
-The Metal bridge samples macOS thermal state at most once a second during presentation. Serious or
-critical pressure activates the ceiling on the next frame waits. After 30 seconds of nominal or fair
-readings the clock returns to its base rate. Look for `thermal pacing enabled` at startup and
+The Metal bridge samples macOS thermal state at most once a second during presentation. Fair, serious or
+critical pressure activates the ceiling on the next frame waits. After 30 seconds of nominal readings
+the clock returns to its base rate. Look for `thermal pacing enabled` at startup and
 `thermal pacing changed` with `limited=true` or `limited=false` and the effective interval in the log.
 This paces the game's blocking flip waits, not individual GPU submissions or generated frames. It cannot
 make a slow frame finish sooner and may increase input latency.

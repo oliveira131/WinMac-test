@@ -2664,7 +2664,7 @@ static NTSTATUS present(void *p)
     atomic_store_explicit(&hud_pipes_left, a->pipes_left, memory_order_relaxed);
     atomic_store_explicit(&hud_pipes_done, a->pipes_done, memory_order_relaxed);
     @autoreleasepool {
-        if (a->thermal) a->thermal = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
+        if (a->thermal) a->thermal = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateFair;
         if (!layer) return 0;
         static dispatch_once_t prewarm_once;
         dispatch_once(&prewarm_once, ^{ mfx_prewarm(); });

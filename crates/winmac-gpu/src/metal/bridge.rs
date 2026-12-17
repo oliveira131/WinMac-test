@@ -281,7 +281,7 @@ pub(crate) struct PresentArgs {
     /// counter's shader rows).
     pub(crate) pipes_left: u64,
     pub(crate) pipes_done: u64,
-    /// In: request a thermal sample. Out: serious or critical pressure.
+    /// In: request a thermal sample. Out: fair, serious or critical pressure.
     pub(crate) thermal: u64,
 }
 
