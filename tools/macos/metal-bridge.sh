@@ -472,17 +472,31 @@ static void say_memory(const char *when)
 static _Atomic u64 rs_ns[4], rs_n[4];
 static _Atomic u64 submit_split_ns[4], submit_split_n, submit_split_failed;
 static os_unfair_lock encode_thread_lock = OS_UNFAIR_LOCK_INIT;
-static u64 encode_thread_ns, encode_wall_ns, encode_thread_n, encode_thread_failed;
-static int thread_cpu_ns(u64 *ns)
+static u64 encode_thread_ns, encode_mach_ns, encode_wall_ns, encode_thread_n, encode_thread_failed;
+struct thread_cpu_sample { u64 clock_ns, mach_ns; };
+static int thread_cpu_sample(struct thread_cpu_sample *sample)
 {
-    struct timespec t;
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) {
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    kern_return_t kr = thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+                                  (thread_info_t)&info, &count);
+    if (kr != KERN_SUCCESS || count != THREAD_BASIC_INFO_COUNT) {
         static _Atomic int reported;
         if (!atomic_exchange(&reported, 1))
-            fprintf(stderr, "winmac_metal: thread CPU clock failed: %s\n", strerror(errno));
+            fprintf(stderr, "winmac_metal: thread CPU Mach query failed: kr %d count %u\n", kr, count);
         return 0;
     }
-    *ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec;
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) {
+        int error = errno;
+        static _Atomic int reported;
+        if (!atomic_exchange(&reported, 1))
+            fprintf(stderr, "winmac_metal: thread CPU clock failed: %s\n", strerror(error));
+        return 0;
+    }
+    sample->clock_ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec;
+    sample->mach_ns = ((u64)info.user_time.seconds + (u64)info.system_time.seconds) * 1000000000ull
+                    + ((u64)info.user_time.microseconds + (u64)info.system_time.microseconds) * 1000ull;
     return 1;
 }
 static int ct_on(void)
@@ -6244,8 +6258,8 @@ static NTSTATUS submit(void *p)
         // waits are ordered as encoded (see `present`).
         pthread_mutex_lock(&submit_lock);
         u64 split_locked = profile_cpu ? now_ns() : 0;
-        u64 encode_cpu_start = 0;
-        int encode_cpu_valid = profile_cpu && thread_cpu_ns(&encode_cpu_start);
+        struct thread_cpu_sample encode_cpu_start = {0};
+        int encode_cpu_valid = profile_cpu && thread_cpu_sample(&encode_cpu_start);
         if (fg_composite_target && !fg_read_only_tail(w, 0, a->words)) fg_composite_target = nil;
         id<MTLCommandBuffer> commands = nil;
         // WINMAC_METAL_ERROR_ENCODERS: the encoders' states kept for an error, and what is noted for a labelled one.
@@ -8254,8 +8268,8 @@ static NTSTATUS submit(void *p)
             if (profile_cpu) atomic_fetch_add(&submit_split_failed, 1);
             return 0;
         }
-        u64 encode_cpu_end = 0;
-        int encode_cpu_done = encode_cpu_valid && thread_cpu_ns(&encode_cpu_end);
+        struct thread_cpu_sample encode_cpu_end = {0};
+        int encode_cpu_done = encode_cpu_valid && thread_cpu_sample(&encode_cpu_end);
         u64 split_encoded = profile_cpu ? now_ns() : 0;
         os_unfair_lock_lock(&residency_lock);
         drain_pending_residency();
@@ -8328,13 +8342,16 @@ static NTSTATUS submit(void *p)
         pthread_mutex_unlock(&submit_lock);
         if (profile_cpu) {
             os_unfair_lock_lock(&encode_thread_lock);
-            if (encode_cpu_done && encode_cpu_end >= encode_cpu_start) {
-                encode_thread_ns += encode_cpu_end - encode_cpu_start;
+            if (encode_cpu_done && encode_cpu_end.clock_ns >= encode_cpu_start.clock_ns
+                && encode_cpu_end.mach_ns >= encode_cpu_start.mach_ns) {
+                encode_thread_ns += encode_cpu_end.clock_ns - encode_cpu_start.clock_ns;
+                encode_mach_ns += encode_cpu_end.mach_ns - encode_cpu_start.mach_ns;
                 encode_wall_ns += split_encoded - split_locked;
                 encode_thread_n++;
             } else {
                 if (encode_cpu_done)
-                    fprintf(stderr, "winmac_metal: thread CPU clock moved backwards\n");
+                    fprintf(stderr, "winmac_metal: thread CPU counter moved backwards (clock %llu -> %llu, Mach %llu -> %llu)\n",
+                            encode_cpu_start.clock_ns, encode_cpu_end.clock_ns, encode_cpu_start.mach_ns, encode_cpu_end.mach_ns);
                 encode_thread_failed++;
             }
             os_unfair_lock_unlock(&encode_thread_lock);
@@ -8973,9 +8990,9 @@ static void ct_note(int i, u64 ns)
                   atomic_exchange(&submit_split_ns[2], 0) / 1000000, atomic_exchange(&submit_split_ns[3], 0) / 1000000,
                   atomic_exchange(&submit_split_n, 0), atomic_exchange(&submit_split_failed, 0));
     os_unfair_lock_lock(&encode_thread_lock);
-    n += snprintf(line + n, sizeof line - n, " | encode thread: cpu %llu ms wall %llu ms/%llu unavailable %llu",
-                  encode_thread_ns / 1000000, encode_wall_ns / 1000000, encode_thread_n, encode_thread_failed);
-    encode_thread_ns = encode_wall_ns = encode_thread_n = encode_thread_failed = 0;
+    n += snprintf(line + n, sizeof line - n, " | encode thread: cpu %llu ms mach %llu ms wall %llu ms/%llu unavailable %llu",
+                  encode_thread_ns / 1000000, encode_mach_ns / 1000000, encode_wall_ns / 1000000, encode_thread_n, encode_thread_failed);
+    encode_thread_ns = encode_mach_ns = encode_wall_ns = encode_thread_n = encode_thread_failed = 0;
     os_unfair_lock_unlock(&encode_thread_lock);
     n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
                   atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
