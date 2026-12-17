@@ -203,7 +203,13 @@ fn make() -> Result<Metal, String> {
     crate::alpha_light::announce();
     crate::exposure_rate::announce();
     crate::texback::announce();
-    Ok(Metal { bridge, presenting: Mutex::new(Presenting::default()) })
+    let presenting = Presenting {
+        thermal: std::env::var("WINMAC_THERMAL_HZ")
+            .ok()
+            .and_then(|value| crate::frame::thermal::Pacing::new(&value)),
+        ..Default::default()
+    };
+    Ok(Metal { bridge, presenting: Mutex::new(presenting) })
 }
 
 /// A compute pipeline: its handle and thread-group size.
@@ -546,6 +552,7 @@ impl Metal {
 /// The window's layer and what presenting cost.
 #[derive(Default)]
 struct Presenting {
+    thermal: Option<crate::frame::thermal::Pacing>,
     /// The window, once it has a layer.
     window: Option<usize>,
     /// When the next try for a layer may come, after a failed one.
@@ -791,6 +798,7 @@ impl Metal {
         rt::tick();
         // `WINMAC_HEAP_PROFILE`: its lines, every ten seconds.
         crate::heapprof::tick();
+        let sample_thermal = p.thermal.as_ref().is_some_and(|t| t.due(Instant::now()));
         let mut args = PresentArgs {
             frame,
             refit: u64::from(frame % REFIT == 0),
@@ -798,11 +806,15 @@ impl Metal {
             overlay,
             pipes_left: crate::pipeline::making(),
             pipes_done: crate::pipeline::made_so_far(),
+            thermal: u64::from(sample_thermal),
             ..Default::default()
         };
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::Present, &mut args) };
         let now = Instant::now();
+        if sample_thermal && let Some(thermal) = &mut p.thermal {
+            thermal.sample(args.thermal != 0, now);
+        }
         LAST_PRESENT_NS.store(now.duration_since(epoch()).as_nanos().max(1) as u64, Ordering::Relaxed);
         let since = *p.since.get_or_insert(now);
         p.frames += 1;

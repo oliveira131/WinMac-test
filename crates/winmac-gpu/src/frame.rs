@@ -27,9 +27,43 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 
 struct Clock {
     start: Instant,
-    interval: Duration,
+    base: Duration,
+    thermal_min: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
+}
+
+impl Clock {
+    fn interval(&self) -> Duration {
+        self.base.max(self.thermal_min)
+    }
+
+    #[cfg(any(windows, test))]
+    fn set_thermal_min(&mut self, minimum: Duration, now: Instant) {
+        let old = self.interval();
+        self.thermal_min = minimum;
+        let new = self.interval();
+        if old == new {
+            return;
+        }
+        // Keep the tick number and fractional phase. Starting a fresh interval
+        // at present would add a whole tick to a frame already in progress.
+        let elapsed = now.duration_since(self.start).as_nanos();
+        self.first += (elapsed / old.as_nanos()) as u64;
+        let phase = (elapsed % old.as_nanos()) * new.as_nanos() / old.as_nanos();
+        self.start = now - Duration::from_nanos(phase as u64);
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+            base: SIXTIETH,
+            thermal_min: Duration::ZERO,
+            first: 0,
+        }
+    }
 }
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
@@ -79,17 +113,101 @@ pub(crate) extern "system" fn set_interval(
         tracing::info!(?interval, "frame interval");
     }
     // A new interval starts from now, after the last tick handed out.
+    let mut clock = clock();
     let first = LAST
         .iter()
         .map(|t| t.load(Ordering::Relaxed))
         .max()
         .unwrap_or(0);
-    *clock() = Some(Clock {
-        start: Instant::now(),
-        interval,
-        first,
-    });
+    let c = clock.get_or_insert_with(Clock::default);
+    c.start = Instant::now();
+    c.base = interval;
+    c.first = first;
     S_OK
+}
+
+#[cfg(any(windows, test))]
+pub(crate) mod thermal {
+    use super::*;
+
+    pub(crate) struct Pacing {
+        minimum: Duration,
+        sampled: Option<Instant>,
+        limited: bool,
+        cool_since: Option<Instant>,
+    }
+
+    impl Pacing {
+        pub(crate) fn new(value: &str) -> Option<Self> {
+            let minimum = test_interval(Duration::ZERO, Some(value));
+            if minimum.is_zero() {
+                if value != "0" {
+                    tracing::warn!(%value, "invalid WINMAC_THERMAL_HZ; thermal pacing disabled");
+                }
+                return None;
+            }
+            tracing::info!(%value, "thermal pacing enabled (WINMAC_THERMAL_HZ)");
+            Some(Self {
+                minimum,
+                sampled: None,
+                limited: false,
+                cool_since: None,
+            })
+        }
+
+        pub(crate) fn due(&self, now: Instant) -> bool {
+            self.sampled.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
+        }
+
+        fn update(&mut self, hot: bool, now: Instant) -> Option<Duration> {
+            self.sampled = Some(now);
+            if hot {
+                self.cool_since = None;
+            } else if self.limited {
+                let since = *self.cool_since.get_or_insert(now);
+                if now.duration_since(since) < Duration::from_secs(30) {
+                    return None;
+                }
+            }
+            if self.limited == hot {
+                return None;
+            }
+            self.limited = hot;
+            Some(if hot { self.minimum } else { Duration::ZERO })
+        }
+
+        #[cfg(windows)]
+        pub(crate) fn sample(&mut self, hot: bool, now: Instant) {
+            if let Some(minimum) = self.update(hot, now) {
+                let mut clock = clock();
+                let c = clock.get_or_insert_with(Clock::default);
+                c.set_thermal_min(minimum, Instant::now());
+                let interval = c.interval();
+                drop(clock);
+                tracing::info!(limited = hot, ?interval, "thermal pacing changed");
+            }
+        }
+    }
+
+    #[test]
+    fn heat_limits_immediately_but_recovery_needs_thirty_cool_seconds() {
+        assert!(Pacing::new("0").is_none());
+        assert!(Pacing::new("invalid").is_none());
+        let mut pacing = Pacing::new("25").unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(pacing.due(start));
+        assert_eq!(pacing.update(false, start), None);
+        assert!(!pacing.due(start + Duration::from_millis(999)));
+        assert!(pacing.due(at(1)));
+        assert_eq!(pacing.update(true, at(1)), Some(Duration::from_millis(40)));
+        assert_eq!(pacing.update(false, at(2)), None);
+        assert_eq!(pacing.update(true, at(31)), None);
+        assert_eq!(pacing.update(false, at(32)), None);
+        assert_eq!(pacing.update(false, at(61)), None);
+        assert_eq!(pacing.update(false, at(62)), Some(Duration::ZERO));
+        assert_eq!(pacing.update(false, at(63)), None);
+    }
 }
 
 /// Device method: events are scheduled at every tick.
@@ -135,13 +253,9 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// threads waiting for one kind never take the same tick.
 fn next_tick(kind: u32, limit: Duration) -> (u64, Duration) {
     let mut clock = clock();
-    let c = clock.get_or_insert_with(|| Clock {
-        start: Instant::now(),
-        interval: SIXTIETH,
-        first: 0,
-    });
+    let c = clock.get_or_insert_with(Clock::default);
     let elapsed = c.start.elapsed().as_nanos();
-    let interval = c.interval.as_nanos().max(1);
+    let interval = c.interval().as_nanos().max(1);
     let tick = (c.first + (elapsed / interval) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
     let at = u128::from(tick - c.first) * interval;
     let wait = Duration::from_nanos(at.saturating_sub(elapsed) as u64);
@@ -246,6 +360,27 @@ pub(crate) extern "system" fn statistics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thermal_changes_keep_tick_phase_and_never_speed_up_the_title() {
+        let ms = Duration::from_millis;
+        let mut c = Clock { base: ms(20), first: 10, ..Default::default() };
+        let now = c.start + ms(50);
+        c.set_thermal_min(ms(40), now);
+        assert_eq!(c.first, 12);
+        assert_eq!(c.interval(), ms(40));
+        assert_eq!(now - c.start, ms(20));
+        c.set_thermal_min(Duration::ZERO, now + ms(40));
+        assert_eq!(c.first, 13);
+        assert_eq!(now + ms(40) - c.start, ms(10));
+        assert_eq!(c.interval(), ms(20));
+
+        c.base = ms(50);
+        c.set_thermal_min(ms(40), now + ms(50));
+        assert_eq!(c.interval(), ms(50));
+        c.base = ms(30);
+        assert_eq!(c.interval(), ms(40));
+    }
 
     #[test]
     fn a_test_frame_rate_changes_the_interval_only_when_valid() {

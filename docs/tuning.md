@@ -57,6 +57,25 @@ one 100 s run each), frame generation took about 2.4 ms of GPU time for each rea
 to the window. When frame generation is on and makes no frame, the log says why once, in a line starting
 `winmac_metal: frame generation makes no frame:`.
 
+### Thermal frame pacing (experimental, native Metal)
+
+`WINMAC_THERMAL_HZ=24` sets a ceiling of 24 title ticks per second **only while the Mac is under
+thermal pressure**. Use a positive whole number; unset or `0` disables it (the default). The number
+is an example, not a measured target. To try a fixed clock instead, use `WINMAC_FRAME_HZ=24` alone.
+That override replaces the title's requested rate even when it is lower. The thermal ceiling never
+raises the rate set by the title or by `WINMAC_FRAME_HZ`.
+
+The Metal bridge samples macOS thermal state at most once a second during presentation. Serious or
+critical pressure activates the ceiling on the next frame waits. After 30 seconds of nominal or fair
+readings the clock returns to its base rate. Look for `thermal pacing enabled` at startup and
+`thermal pacing changed` with `limited=true` or `limited=false` and the effective interval in the log.
+This paces the game's blocking flip waits, not individual GPU submissions or generated frames. It cannot
+make a slow frame finish sooner and may increase input latency.
+
+Run `./setup.sh` after switching to this branch to rebuild WinMac and its matching Metal bridges,
+including the FSR 4 bridge if already installed. Compare the same scene with a warm shader cache,
+first without a ceiling and then with one. Compare real frame times, not the frame generation counter.
+
 ### Controls page
 
 | Option | Values | Notes |

@@ -133,7 +133,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 33
+#define ABI 34
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -2641,7 +2641,7 @@ static u64 motion_request(id<MTLTexture> depthTexture, id<MTLTexture> motionText
 }
 
 // `pipes_left` and `pipes_done`: the PE side's pipeline queue, for the counter's pipeline rows.
-struct present_args { u64 frame, refit, texture, overlay, ok, width, height, cpu_ns, waited_ns, pipes_left, pipes_done; };
+struct present_args { u64 frame, refit, texture, overlay, ok, width, height, cpu_ns, waited_ns, pipes_left, pipes_done, thermal; };
 static BOOL fg_drawable_fallback(void)
 {
     static dispatch_once_t once;
@@ -2664,6 +2664,7 @@ static NTSTATUS present(void *p)
     atomic_store_explicit(&hud_pipes_left, a->pipes_left, memory_order_relaxed);
     atomic_store_explicit(&hud_pipes_done, a->pipes_done, memory_order_relaxed);
     @autoreleasepool {
+        if (a->thermal) a->thermal = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
         if (!layer) return 0;
         static dispatch_once_t prewarm_once;
         dispatch_once(&prewarm_once, ^{ mfx_prewarm(); });

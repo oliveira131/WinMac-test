@@ -19,7 +19,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 33;
+pub(crate) const ABI: u64 = 34;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -281,6 +281,8 @@ pub(crate) struct PresentArgs {
     /// counter's shader rows).
     pub(crate) pipes_left: u64,
     pub(crate) pipes_done: u64,
+    /// In: request a thermal sample. Out: serious or critical pressure.
+    pub(crate) thermal: u64,
 }
 
 /// `resident`'s: the buffer wrapped without residency that is to be resident.
