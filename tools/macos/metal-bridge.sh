@@ -468,6 +468,7 @@ static void say_memory(const char *when)
 
 // WINMAC_METAL_CPU_TIMES=1: time spent waiting for the residency lock and adding in make_resident, and committing the set in submit.
 static _Atomic u64 rs_ns[4], rs_n[4];
+static _Atomic u64 submit_split_ns[4], submit_split_n, submit_split_failed;
 static int ct_on(void)
 {
     static dispatch_once_t once;
@@ -6221,9 +6222,12 @@ static NTSTATUS submit(void *p)
     struct submit_args *a = p;
     @autoreleasepool {
         const u64 *w = (const u64 *)(uintptr_t)a->stream;
+        const int profile_cpu = ct_on();
+        u64 split_start = profile_cpu ? now_ns() : 0;
         // Encoded and committed under the submit lock, in one piece: fence
         // waits are ordered as encoded (see `present`).
         pthread_mutex_lock(&submit_lock);
+        u64 split_locked = profile_cpu ? now_ns() : 0;
         if (fg_composite_target && !fg_read_only_tail(w, 0, a->words)) fg_composite_target = nil;
         id<MTLCommandBuffer> commands = nil;
         // WINMAC_METAL_ERROR_ENCODERS: the encoders' states kept for an error, and what is noted for a labelled one.
@@ -6276,7 +6280,6 @@ static NTSTATUS submit(void *p)
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
         u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
         int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
-        const int profile_cpu = ct_on();
         int compute_dirty = 0, render_dirty = 0, rect_expanded_next = 0;
         int compute_conc = 0, want_conc = 0;
         // Serial compute encoders match D3DMetal (`[commands computeCommandEncoder]`)
@@ -8230,8 +8233,10 @@ static NTSTATUS submit(void *p)
             a->bad = at;
             if (rt_scratch_serial_slot) *rt_scratch_serial_slot = 0;
             pthread_mutex_unlock(&submit_lock);
+            if (profile_cpu) atomic_fetch_add(&submit_split_failed, 1);
             return 0;
         }
+        u64 split_encoded = profile_cpu ? now_ns() : 0;
         os_unfair_lock_lock(&residency_lock);
         drain_pending_residency();
         if (residency_dirty) {
@@ -8297,8 +8302,17 @@ static NTSTATUS submit(void *p)
             while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
         }];
         atomic_fetch_add(&cb_inflight, 1); atomic_store(&cb_last_commit_ns, now_ns());
+        u64 split_commit = profile_cpu ? now_ns() : 0;
         commit_timed(commands);
+        u64 split_done = profile_cpu ? now_ns() : 0;
         pthread_mutex_unlock(&submit_lock);
+        if (profile_cpu) {
+            atomic_fetch_add(&submit_split_ns[0], split_locked - split_start);
+            atomic_fetch_add(&submit_split_ns[1], split_encoded - split_locked);
+            atomic_fetch_add(&submit_split_ns[2], split_commit - split_encoded);
+            atomic_fetch_add(&submit_split_ns[3], split_done - split_commit);
+            atomic_fetch_add(&submit_split_n, 1);
+        }
         a->serial = serial;
         a->ok = 1;
     }
@@ -8923,6 +8937,10 @@ static void ct_note(int i, u64 ns)
                   atomic_exchange(&rs_ns[0], 0) / 1000000, atomic_exchange(&rs_n[0], 0), atomic_exchange(&rs_ns[1], 0) / 1000000, atomic_exchange(&rs_n[1], 0),
                   atomic_exchange(&rs_ns[2], 0) / 1000000, atomic_exchange(&rs_n[2], 0),
                   atomic_exchange(&rs_ns[3], 0) / 1000000, atomic_exchange(&rs_n[3], 0));
+    n += snprintf(line + n, sizeof line - n, " | submit split: lock %llu ms encode %llu ms setup %llu ms commit %llu ms (%llu ok %llu failed)",
+                  atomic_exchange(&submit_split_ns[0], 0) / 1000000, atomic_exchange(&submit_split_ns[1], 0) / 1000000,
+                  atomic_exchange(&submit_split_ns[2], 0) / 1000000, atomic_exchange(&submit_split_ns[3], 0) / 1000000,
+                  atomic_exchange(&submit_split_n, 0), atomic_exchange(&submit_split_failed, 0));
     n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
                   atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
     n += snprintf(line + n, sizeof line - n, " | indirect dispatches: direct %llu clamped %llu in %llu clamp batches, %llu encoders ended for a direct one (%llu switch only)",
