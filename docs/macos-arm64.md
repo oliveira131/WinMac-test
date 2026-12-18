@@ -2,7 +2,7 @@
 
 By default, WinMac runs under CrossOver Wine via Rosetta 2 (`./setup.sh`, see [docs/macos.md](macos.md)). That remains the default and is completely untouched.
 
-If you are on **macOS 27 or newer** and want WinMac's own runtime, GPU command translation, descriptor sync, texture hashing/staging, DirectStorage workers, and Metal bridge to execute as **native ARM64 code** (zero Rosetta 2), you can opt in with `WINMAC_WINE_ARM64=1`. The x86-64 title runs in-process inside ARM64 Wine 12 via either **Apple CrossArchitecture.framework** (GPTK 4.0 beta 4+, recommended) or **FEX-darwin**.
+On **macOS 27 or newer**, you can opt in to WinMac's own ARM64 Wine runtime, GPU command translation, descriptor sync, texture hashing/staging, DirectStorage workers, and Metal bridge executing as **native ARM64 code** (zero Rosetta 2) with `WINMAC_WINE_ARM64=1`. The x86-64 title runs in-process inside ARM64 Wine 12 via either **Apple CrossArchitecture.framework** (GPTK 4.0 beta 4+, recommended) or **FEX-darwin**. An existing complete ARM64 Wine installation can also be selected; that mode follows the runtime's own macOS requirements.
 
 | Component | Default (`./setup.sh`) | Opt-in Native ARM64 (`WINMAC_WINE_ARM64=1`) |
 |---|---|---|
@@ -27,6 +27,22 @@ tools/macos/setup-arm64.sh
 Just like `./setup.sh`, **you can run it as many times as you like**: completed steps are skipped automatically. It installs Homebrew tools, sets up Rust `arm64ec-pc-windows-msvc`, downloads and checksum-verifies `llvm-mingw`, fetches Microsoft's ARM64EC SDK import libraries, checks your signing certificate and provisioning profile, builds ARM64 Wine 12 + FEX, stages Apple CrossArchitecture.framework if GPTK 4.0 beta 4+ is in `~/Downloads`, builds `target/metal-arm64`, and smoke-tests `winmac.exe --version`.
 
 Whenever an Apple sign-in step is missing, the script stops with exact numbered instructions (including **your Mac's exact Provisioning UDID**) and picks up right where it left off when you run `tools/macos/setup-arm64.sh` again.
+
+### Use an existing complete ARM64 Wine installation
+
+To try an already-installed ARM64 Wine runtime instead of building WinMac's Wine, point setup at its `.app` bundle or Wine executable:
+
+```sh
+WINMAC_WINE_ARM64_RUNTIME="$HOME/Downloads/Wine.app" tools/macos/setup-arm64.sh
+```
+
+This skips building or modifying that runtime and uses a separate `target/wineprefix-arm64-runtime` prefix by default. Setup still prepares the ARM64EC toolchain and bridge, and may ask you to install Apple's standalone ARM64 Metal Shader Converter. The runtime must support ARM64EC and export the `macdrv_functions` interface used by WinMac's Metal bridge. This integration is experimental and has not been measured on any Apple family. To launch afterward, keep the same `WINMAC_WINE_ARM64_RUNTIME` setting; `WINMAC_WINE_ARM64_PREFIX` can select another prefix.
+
+```sh
+WINMAC_WINE_ARM64=1 \
+WINMAC_WINE_ARM64_RUNTIME="$HOME/Downloads/Wine.app" \
+  tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+```
 
 ### What Apple requires you to download yourself
 
@@ -127,6 +143,8 @@ When staging GPTK 4.0 beta 4 manually (preserving Apple code signatures with `di
 | Variable | Default / Effect |
 |---|---|
 | `WINMAC_WINE_ARM64=1` | Opt into native ARM64 Wine (`target/wine-arm64/bin/wine` or `~/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine`) in `winmac.sh`, `repro-native.sh`, and `test-wine.sh` |
+| `WINMAC_WINE_ARM64_RUNTIME` | Use an existing ARM64 Wine app bundle or executable with `winmac.sh` and `repro-native.sh`; setup selects it with `tools/macos/setup-arm64.sh` |
+| `WINMAC_WINE_ARM64_PREFIX` | Override the separate prefix used when `WINMAC_WINE_ARM64_RUNTIME` is set (default `target/wineprefix-arm64-runtime`) |
 | `WINMAC_ARM64_TRANSLATOR` | `auto` (prefers CrossArchitecture when `libcrossarchitecture.dll` is installed), `crossarch`, or `fex` |
 | `WINMAC_ARM64EC=1\|0` | Auto-enabled when `WINE` is `arm64` and the cached ARM64EC SDK + Rust target exist; set `0` to run x86-64 `winmac.exe` under FEX/CrossArch |
 | `WINMAC_BRIDGE_ARCH` | `arm64` or `x86_64` for `tools/macos/metal-bridge.sh` (auto-selected in `repro-native.sh`) |

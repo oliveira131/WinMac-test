@@ -16,10 +16,18 @@ case "${WINE:-}" in
     ''|/*) ;;
     *) WINE="$PWD/$WINE" ;;
 esac
+case "${WINMAC_WINE_ARM64_RUNTIME:-}" in
+    ''|/*) ;;
+    *) WINMAC_WINE_ARM64_RUNTIME="$PWD/$WINMAC_WINE_ARM64_RUNTIME" ;;
+esac
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
 TARGET=x86_64-pc-windows-gnullvm
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+if [ -z "${WINE:-}" ] && [ -n "${WINMAC_WINE_ARM64_RUNTIME:-}" ]; then
+    . "$ROOT/tools/macos/arm64-wine-runtime.sh"
+    WINE=$(winmac_arm64_runtime_wine) || exit 1
+fi
 if [ -z "${WINE:-}" ]; then
     if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then
         for cand in "$ROOT/target/wine-arm64/bin/wine" "$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine"; do
@@ -175,25 +183,31 @@ if [ -n "${WINMAC_SET:-}" ]; then
 fi
 if [ "$WINE_IS_ARM64" = 1 ]; then
     if [ -z "${WINEPREFIX:-}" ]; then
-        _translator="${WINMAC_ARM64_TRANSLATOR:-auto}"
-        _has_crossarch=0
-        [ -f "$(dirname "$WINE")/../lib/wine/aarch64-windows/libcrossarchitecture.dll" ] && _has_crossarch=1
-        if [ "$_translator" != fex ] && { [ "$_translator" = crossarch ] || [ "$_has_crossarch" = 1 ]; }; then
-            if [ -d "$ROOT/target/wineprefix-arm64-play-crossarch" ]; then
-                WINEPREFIX="$ROOT/target/wineprefix-arm64-play-crossarch"
-            elif [ -d "$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play-crossarch" ]; then
-                WINEPREFIX="$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play-crossarch"
-            fi
+        if [ -n "${WINMAC_WINE_ARM64_RUNTIME:-}" ]; then
+            WINEPREFIX="${WINMAC_WINE_ARM64_PREFIX:-$ROOT/target/wineprefix-arm64-runtime}"
+        else
+            _translator="${WINMAC_ARM64_TRANSLATOR:-auto}"
         fi
-        if [ -z "${WINEPREFIX:-}" ]; then
-            if [ -d "$ROOT/target/wineprefix-arm64-play" ]; then
-                WINEPREFIX="$ROOT/target/wineprefix-arm64-play"
-            elif [ -d "$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play" ]; then
-                WINEPREFIX="$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play"
-            elif [ "$_translator" = crossarch ]; then
-                WINEPREFIX="$ROOT/target/wineprefix-arm64-play-crossarch"
-            else
-                WINEPREFIX="$ROOT/target/wineprefix-arm64-play"
+        _has_crossarch=0
+        if [ -z "${WINMAC_WINE_ARM64_RUNTIME:-}" ]; then
+            [ -f "$(dirname "$WINE")/../lib/wine/aarch64-windows/libcrossarchitecture.dll" ] && _has_crossarch=1
+            if [ "$_translator" != fex ] && { [ "$_translator" = crossarch ] || [ "$_has_crossarch" = 1 ]; }; then
+                if [ -d "$ROOT/target/wineprefix-arm64-play-crossarch" ]; then
+                    WINEPREFIX="$ROOT/target/wineprefix-arm64-play-crossarch"
+                elif [ -d "$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play-crossarch" ]; then
+                    WINEPREFIX="$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play-crossarch"
+                fi
+            fi
+            if [ -z "${WINEPREFIX:-}" ]; then
+                if [ -d "$ROOT/target/wineprefix-arm64-play" ]; then
+                    WINEPREFIX="$ROOT/target/wineprefix-arm64-play"
+                elif [ -d "$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play" ]; then
+                    WINEPREFIX="$HOME/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play"
+                elif [ "$_translator" = crossarch ]; then
+                    WINEPREFIX="$ROOT/target/wineprefix-arm64-play-crossarch"
+                else
+                    WINEPREFIX="$ROOT/target/wineprefix-arm64-play"
+                fi
             fi
         fi
     fi
