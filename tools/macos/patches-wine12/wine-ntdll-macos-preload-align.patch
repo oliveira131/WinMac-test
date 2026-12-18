@@ -1,0 +1,52 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3513,6 +3513,16 @@ void virtual_init(void)
+             size -= (char *)low_64k - (char *)addr;
+             addr = low_64k;
+         }
++#if defined(__APPLE__) && defined(__aarch64__)
++        /* Track only whole Wine allocation granules inside the loader's reservation. */
++        {
++            char *end = ROUND_ADDR( (char *)addr + size, granularity_mask );
++            addr = ROUND_ADDR( (char *)addr + granularity_mask, granularity_mask );
++            if ((char *)addr >= end) continue;
++            size = end - (char *)addr;
++        }
++#endif
++
+         set_mem_area_state( addr, size, AREA_RESERVED );
+
+         if (addr < high_range.start) low_range.end = max( (char *)low_range.end, (char *)addr + size );
+@@ -3523,7 +3533,31 @@ void virtual_init(void)
+         if (!is_win64) reserve_area( high_range.start, high_range.end );
+     }
+
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (is_win64)
++    {
++        mach_vm_address_t addr = (mach_vm_address_t)low_64k;
++        mach_vm_size_t size;
++        vm_region_basic_info_data_64_t info;
++        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++        mach_port_t object = MACH_PORT_NULL;
++        kern_return_t ret = mach_vm_region( mach_task_self(), &addr, &size,
++                                            VM_REGION_BASIC_INFO_64,
++                                            (vm_region_info_t)&info, &count, &object );
++        if (object != MACH_PORT_NULL) mach_port_deallocate( mach_task_self(), object );
++        if (!ret && addr <= (mach_vm_address_t)low_64k &&
++            size > (mach_vm_address_t)low_64k - addr &&
++            info.protection == VM_PROT_NONE && info.max_protection == VM_PROT_NONE)
++        {
++            mach_vm_address_t end = min( addr + size, (mach_vm_address_t)0x100000000 );
++            if (munmap( low_64k, end - (mach_vm_address_t)low_64k ))
++                WARN( "could not release low address reservation: %s\n", strerror(errno) );
++        }
++        reserve_area( low_range.start, low_range.end );
++    }
++#endif
++
+     if (high_range.start > host_addr_space_limit)
+         high_range.start = high_range.end = ROUND_ADDR( host_addr_space_limit, limit_4g - 1 );
+
+ #ifdef _WIN64
