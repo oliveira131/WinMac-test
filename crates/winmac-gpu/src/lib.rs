@@ -559,6 +559,12 @@ pub fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64) {
     metal::bridge::promote_current_thread_qos(realtime)
 }
 
+/// Waits for the mixer's 2 ms pacing interval on the macOS host.
+#[cfg(windows)]
+pub fn native_audio_sleep() -> Result<(), i32> {
+    metal::bridge::native_audio_sleep()
+}
+
 #[cfg(test)]
 mod read_file_tests {
     #[test]

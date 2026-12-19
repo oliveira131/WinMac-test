@@ -1,0 +1,16 @@
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1745,6 +1745,12 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
+     I386_CONTEXT *i386_context;
+     ARM_CONTEXT *arm_context;
+
++#ifdef __APPLE__
++    /* Older-SDK loaders may start Unix threads with the custom ABI already enabled.
++     * The syscall return path enables it when entering Windows code. */
++    if (wine_custom_x18_abi()) wine_set_custom_x18_abi( false );
++#endif
++
+     context.X0  = (DWORD64)entry;
+     context.X1  = (DWORD64)arg;
+     context.X18 = (DWORD64)teb;

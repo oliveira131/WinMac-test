@@ -9,6 +9,9 @@
 
 #[cfg(windows)]
 pub mod apu;
+#[cfg(all(test, not(windows)))]
+#[path = "apu/opus_diag.rs"]
+mod opus_diag;
 pub mod audio;
 pub mod d3d12x;
 pub mod display;

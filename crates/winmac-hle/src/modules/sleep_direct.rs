@@ -15,6 +15,7 @@
 //! returns at once. `audio`: the title's audio threads only. `1`: timed
 //! sleeps of every thread; `Sleep(0)` still only on audio threads, since
 //! other threads spin on it and would hold a core.
+//! `native` uses the macOS clock for `Sleep(2)` and keeps `1` for the rest.
 #![allow(non_snake_case)]
 
 use std::cell::Cell;
@@ -30,12 +31,14 @@ pub(crate) enum Mode {
     Off,
     Audio,
     All,
+    Native,
 }
 
 pub(crate) fn parse(value: Option<&str>) -> Mode {
     match value {
         Some("audio") => Mode::Audio,
         Some("1") | Some("all") => Mode::All,
+        Some("native") => Mode::Native,
         _ => Mode::Off,
     }
 }
@@ -70,14 +73,17 @@ pub(crate) enum Action {
     Host,
     Return,
     Wait,
+    NativeWait,
 }
 
 pub(crate) fn action(mode: Mode, audio: bool, ms: u32) -> Action {
     match (mode, audio, ms) {
-        (Mode::Off, ..) | (Mode::Audio, false, _) | (Mode::All, false, 0) => Action::Host,
+        (Mode::Off, ..) | (Mode::Audio, false, _) | (Mode::All | Mode::Native, false, 0) => Action::Host,
         // INFINITE: a thread parking itself for good.
         (_, _, u32::MAX) => Action::Host,
         (_, true, 0) => Action::Return,
+        // The pacing thread need not have called an audio export yet.
+        (Mode::Native, _, 2) => Action::NativeWait,
         _ => Action::Wait,
     }
 }
@@ -90,7 +96,20 @@ pub(crate) fn sleep(ms: u32) {
         // SAFETY: the title's call, passed on.
         Action::Host => unsafe { Sleep(ms) },
         Action::Return => std::hint::spin_loop(),
-        Action::Wait => {
+        action @ (Action::Wait | Action::NativeWait) => {
+            if action == Action::NativeWait {
+                static ACTIVE: OnceLock<()> = OnceLock::new();
+                static FAILED: OnceLock<()> = OnceLock::new();
+                match winmac_gpu::native_audio_sleep() {
+                    Ok(()) => {
+                        ACTIVE.get_or_init(|| tracing::info!("native 2 ms audio pacing wait active"));
+                        return;
+                    }
+                    Err(status) => {
+                        FAILED.get_or_init(|| tracing::warn!(status, "native audio pacing wait failed; using Wine's event wait"));
+                    }
+                }
+            }
             static NEVER: OnceLock<usize> = OnceLock::new();
             // SAFETY: an unnamed manual-reset event that nothing sets, kept for the life of the process.
             let event = *NEVER.get_or_init(|| unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) } as usize);
@@ -129,6 +148,7 @@ mod tests {
         assert_eq!(parse(Some("0")), Mode::Off);
         assert_eq!(parse(Some("audio")), Mode::Audio);
         assert_eq!(parse(Some("1")), Mode::All);
+        assert_eq!(parse(Some("native")), Mode::Native);
     }
 
     #[test]
@@ -145,5 +165,15 @@ mod tests {
         assert_eq!(action(Mode::All, true, 0), Action::Return);
         assert_eq!(action(Mode::All, true, u32::MAX), Action::Host);
         assert_eq!(action(Mode::All, false, u32::MAX), Action::Host);
+    }
+
+    #[test]
+    fn native_only_changes_two_millisecond_waits() {
+        for audio in [false, true] {
+            assert_eq!(action(Mode::Native, audio, 2), Action::NativeWait);
+            for ms in [0, 1, 3, 10, u32::MAX] {
+                assert_eq!(action(Mode::Native, audio, ms), action(Mode::All, audio, ms));
+            }
+        }
     }
 }

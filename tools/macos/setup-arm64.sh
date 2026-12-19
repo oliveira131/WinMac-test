@@ -11,6 +11,7 @@
 #
 # Existing Rosetta setups (./setup.sh) are left untouched.
 set -eu
+CALLER_PWD="$PWD"
 ROOT="${0:A:h:h:h}"
 cd "$ROOT"
 say() { print -P "%F{cyan}==>%f $*"; }
@@ -93,10 +94,21 @@ seed_cache_from_rosetta() {
 
 [[ ${WINMAC_SETUP_ARM64_SOURCE_ONLY:-0} != 1 ]] || return 0
 
+if [[ -n ${WINMAC_WINE_ARM64_RUNTIME:-} ]]; then
+  case "$WINMAC_WINE_ARM64_RUNTIME" in
+    /*) ;;
+    *) WINMAC_WINE_ARM64_RUNTIME="$CALLER_PWD/$WINMAC_WINE_ARM64_RUNTIME" ;;
+  esac
+  source "$ROOT/tools/macos/arm64-wine-runtime.sh"
+  external_wine="$(winmac_arm64_runtime_wine)" || exit 1
+  file -bL "$external_wine" 2>/dev/null | grep -q 'arm64' \
+    || die "the selected Wine executable is not ARM64: $external_wine"
+fi
+
 # 1. Machine and OS checks.
 [[ $(uname -m) == arm64 ]] || die "this needs an Apple Silicon Mac (M1 or newer)"
 macos_major="${$(sw_vers -productVersion)%%.*}"
-if (( macos_major < 27 )); then
+if (( macos_major < 27 )) && [[ -z ${WINMAC_WINE_ARM64_RUNTIME:-} ]]; then
   die "native ARM64 Wine requires macOS 27 or newer (for Apple's cross-architecture-support entitlement). On macOS ${macos_major}, use ./setup.sh (Rosetta 2) instead."
 fi
 xcode-select -p > /dev/null 2>&1 || die "Xcode Command Line Tools are missing. Install them with: xcode-select --install"
@@ -107,7 +119,7 @@ mkdir -p "$ALIAS" "$ROOT/target"
 ln -sfn "$ROOT/target" "$ALIAS/target"
 WINE_DIR="$ALIAS/target/wine-arm64"
 
-if [[ ! -x $WINE_DIR/bin/wine ]]; then
+if [[ ! -x $WINE_DIR/bin/wine && -z ${WINMAC_WINE_ARM64_RUNTIME:-} ]]; then
   free_gb=$(( $(df -Pk "$ROOT" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
   (( free_gb >= 20 )) || die "first-time ARM64 Wine + FEX setup needs about 20 GB free and this disk has ${free_gb} GB. Free some space and run tools/macos/setup-arm64.sh again"
 fi
@@ -198,6 +210,13 @@ if [[ ! -f $MSC_LIB ]] || ! file -bL "$MSC_LIB" 2>/dev/null | head -n 1 | grep -
   exit 1
 fi
 say "Metal Shader Converter (arm64) ready at $MSC_LIB"
+
+# An existing full runtime uses the dependencies prepared above, but is never
+# built, signed, or modified by this setup.
+if [[ -n ${WINMAC_WINE_ARM64_RUNTIME:-} ]]; then
+  export WINMAC_MSC_LIB="$MSC_LIB"
+  exec "$ROOT/tools/macos/setup-arm64-runtime.sh"
+fi
 
 # 6. Build and sign native ARM64 Wine 12 + FEX (using a drop-in signed wine.app loader if
 # available, else auto-detecting your Apple Development identity & provisioning profile).
