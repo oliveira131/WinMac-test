@@ -60,63 +60,11 @@ pub(crate) fn on() -> bool {
 
 thread_local! {
     static AUDIO: Cell<bool> = const { Cell::new(false) };
-    #[cfg(windows)]
-    static MIXER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The calling thread mixes, decodes or writes the title's sound.
 pub(crate) fn mark_audio_thread() {
     AUDIO.with(|a| a.set(true));
-}
-
-#[cfg(windows)]
-pub(crate) fn mark_mixer_thread() {
-    MIXER.with(|m| m.set(true));
-}
-
-#[cfg(any(windows, test))]
-#[derive(Default)]
-struct SleepSample {
-    calls: u64,
-    total_us: u64,
-    max_us: u64,
-    over_6ms: u64,
-    over_10ms: u64,
-}
-
-#[cfg(any(windows, test))]
-impl SleepSample {
-    fn record(&mut self, us: u64) {
-        self.calls += 1;
-        self.total_us += us;
-        self.max_us = self.max_us.max(us);
-        self.over_6ms += u64::from(us > 6_000);
-        self.over_10ms += u64::from(us > 10_000);
-    }
-}
-
-#[cfg(windows)]
-fn record_mixer_sleep(start: std::time::Instant) {
-    use std::cell::RefCell;
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-
-    thread_local! {
-        static SAMPLE: RefCell<Option<(Instant, SleepSample)>> = const { RefCell::new(None) };
-    }
-    let us = start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    SAMPLE.with(|cell| {
-        let mut sample = cell.borrow_mut();
-        let (window_start, s) = sample.get_or_insert_with(|| (start, SleepSample::default()));
-        s.record(us);
-        if window_start.elapsed() >= Duration::from_millis(2500) {
-            // SAFETY: querying the calling thread ID requires no arguments.
-            let tid = unsafe { GetCurrentThreadId() };
-            tracing::info!(tid, calls = s.calls, total_us = s.total_us, max_us = s.max_us,
-                over6 = s.over_6ms, over10 = s.over_10ms, "native mixer sleep diag");
-            *sample = None;
-        }
-    });
 }
 
 /// What a `Sleep(ms)` on this thread does.
@@ -152,13 +100,7 @@ pub(crate) fn sleep(ms: u32) {
             if action == Action::NativeWait {
                 static ACTIVE: OnceLock<()> = OnceLock::new();
                 static FAILED: OnceLock<()> = OnceLock::new();
-                let start = (super::apu::audio_diag_on() && MIXER.with(Cell::get))
-                    .then(std::time::Instant::now);
-                let result = winmac_gpu::native_audio_sleep();
-                if let Some(start) = start {
-                    record_mixer_sleep(start);
-                }
-                match result {
+                match winmac_gpu::native_audio_sleep() {
                     Ok(()) => {
                         ACTIVE.get_or_init(|| tracing::info!("native 2 ms audio pacing wait active"));
                         return;
@@ -233,15 +175,5 @@ mod tests {
                 assert_eq!(action(Mode::Native, audio, ms), action(Mode::All, audio, ms));
             }
         }
-    }
-
-    #[test]
-    fn mixer_sleep_sample_counts_slow_waits() {
-        let mut sample = SleepSample::default();
-        for us in [2_000, 6_000, 6_001, 10_000, 10_001] {
-            sample.record(us);
-        }
-        assert_eq!((sample.calls, sample.total_us, sample.max_us), (5, 34_002, 10_001));
-        assert_eq!((sample.over_6ms, sample.over_10ms), (3, 1));
     }
 }

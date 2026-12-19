@@ -27,6 +27,9 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
 mod mixer_cpu;
+mod opus_diag;
+
+use opus_diag::OpusDiag;
 
 const QUEUE_FULL: HRESULT = 0x8AC8_1000_u32 as i32;
 /// No result yet, which titles poll for.
@@ -308,15 +311,10 @@ struct AudioDiag {
     gap_max_us: u64,
     over_6ms: u64,
     over_10ms: u64,
-    opus_cmds: u64,
-    opus_us: u64,
-    opus_max_us: u64,
-    opus_tid: u32,
 }
 
 static DIAG: OnceLock<Mutex<AudioDiag>> = OnceLock::new();
-static DIAG_LOCK_WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
-static RESULT_LOCK_WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+static OPUS_DIAG: OpusDiag = OpusDiag::new();
 
 fn diag() -> &'static Mutex<AudioDiag> {
     DIAG.get_or_init(|| {
@@ -328,10 +326,6 @@ fn diag() -> &'static Mutex<AudioDiag> {
             gap_max_us: 0,
             over_6ms: 0,
             over_10ms: 0,
-            opus_cmds: 0,
-            opus_us: 0,
-            opus_max_us: 0,
-            opus_tid: 0,
         })
     })
 }
@@ -690,11 +684,7 @@ pub extern "system" fn XApuEnqueueCommand(
     }
     if let Some(t0) = t0 {
         let us = t0.elapsed().as_micros() as u64;
-        let mut d = diag().lock().unwrap_or_else(|e| e.into_inner());
-        d.opus_cmds += 1;
-        d.opus_us += us;
-        d.opus_max_us = d.opus_max_us.max(us);
-        d.opus_tid = current_tid();
+        OPUS_DIAG.record(us, current_tid());
     }
     S_OK
 }
@@ -788,14 +778,10 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
         return 0;
     }
     promote_audio_thread("apu-mixer");
-    #[cfg(windows)]
-    super::sleep_direct::mark_mixer_thread();
     if audio_diag_on() {
         let now = Instant::now();
         let tid = current_tid();
-        let lock_start = Instant::now();
         let mut d = diag().lock().unwrap_or_else(|e| e.into_inner());
-        DIAG_LOCK_WAIT_MAX_US.fetch_max(lock_start.elapsed().as_micros() as u64, Ordering::Relaxed);
         if let Some(prev) = d.last_poll {
             let gap_us = now.duration_since(prev).as_micros() as u64;
             d.gap_max_us = d.gap_max_us.max(gap_us);
@@ -819,6 +805,7 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
             let dsp_cmds = DSP_DIAG_CMDS.swap(0, Ordering::Relaxed);
             let dsp_us = DSP_DIAG_US.swap(0, Ordering::Relaxed);
             let dsp_max_us = DSP_DIAG_MAX_US.swap(0, Ordering::Relaxed);
+            let (opus_cmds, opus_us, opus_max_us, opus_tid) = OPUS_DIAG.take();
             tracing::info!(
                 span_s = format_args!("{span:.2}"),
                 mixer_hz = format_args!("{:.1}", d.polls as f64 / span),
@@ -826,18 +813,16 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
                 cpu_ms = %cpu_ms.as_deref().unwrap_or("n/a"),
                 cpu_pct = %cpu_pct.as_deref().unwrap_or("n/a"),
                 mixer_tid = tid,
-                opus_tid = d.opus_tid,
+                opus_tid,
                 gap_max_ms = format_args!("{:.2}", d.gap_max_us as f64 / 1000.0),
                 over6 = d.over_6ms,
                 over10 = d.over_10ms,
-                opus_cmds = d.opus_cmds,
-                opus_ms = format_args!("{:.1}", d.opus_us as f64 / 1000.0),
-                opus_max_ms = format_args!("{:.2}", d.opus_max_us as f64 / 1000.0),
+                opus_cmds,
+                opus_ms = format_args!("{:.1}", opus_us as f64 / 1000.0),
+                opus_max_ms = format_args!("{:.2}", opus_max_us as f64 / 1000.0),
                 dsp_cmds,
                 dsp_ms = format_args!("{:.1}", dsp_us as f64 / 1000.0),
                 dsp_max_ms = format_args!("{:.2}", dsp_max_us as f64 / 1000.0),
-                diag_lock_max_us = DIAG_LOCK_WAIT_MAX_US.swap(0, Ordering::Relaxed),
-                result_lock_max_us = RESULT_LOCK_WAIT_MAX_US.swap(0, Ordering::Relaxed),
                 "audio diag"
             );
             d.window_start = now;
@@ -845,18 +830,11 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
             d.gap_max_us = 0;
             d.over_6ms = 0;
             d.over_10ms = 0;
-            d.opus_cmds = 0;
-            d.opus_us = 0;
-            d.opus_max_us = 0;
         }
     }
     // SAFETY: a connection from `XApuConnect`.
     let connection = unsafe { &*handle };
-    let lock_start = audio_diag_on().then(Instant::now);
     let state = lock(connection);
-    if let Some(start) = lock_start {
-        RESULT_LOCK_WAIT_MAX_US.fetch_max(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-    }
     if !total.is_null() {
         // SAFETY: optional out parameter.
         unsafe { total.write(state.dequeued) };
