@@ -2461,7 +2461,7 @@ static NTSTATUS present(void *p)
                             id<MTLTexture> seed = mfx_ensure_private_tex(
                                 &fg_prev_color, &fg_prev_w, &fg_prev_h, &fg_prev_fmt, &fg_prev_usage,
                                 out_w, out_h, src.pixelFormat, col_u, nil);
-                            if (!seed) fg_missing(256, "history allocation failed");
+                            if (!seed) fg_idle(9, "history allocation failed");
                             if (seed) {
                                 fg_seed_dst = seed;
                                 fg_seeded_this_frame = 1;
@@ -2500,7 +2500,7 @@ static NTSTATUS present(void *p)
                                 id<MTLTexture> out_c = mfx_ensure_private_tex(
                                     &fg_interp_out, &fg_out_w, &fg_out_h, &fg_out_fmt, &fg_out_usage,
                                     out_w, out_h, src.pixelFormat, out_u, fg_retain);
-                                if (!cur_c || !out_c) fg_missing(512, "interpolation texture allocation failed");
+                                if (!cur_c || !out_c) fg_idle(10, "interpolation texture allocation failed");
                                 if (cur_c && out_c) {
                                     os_unfair_lock_lock(&residency_lock);
                                     drain_pending_residency();
@@ -2518,11 +2518,12 @@ static NTSTATUS present(void *p)
                                     int sub_done = 0;
                                     for (int sub = 1; sub < fg_multiplier; ++sub) {
                                         id<CAMetalDrawable> d_sub = [layer nextDrawable];
-                                        if (!d_sub) { fg_missing(128, "subframe drawable unavailable"); break; }
+                                        if (!d_sub) { fg_idle(11, "subframe drawable unavailable"); break; }
                                         float t = (float)sub / (float)fg_multiplier;
                                         BOOL is_first = (sub == 1);
                                         BOOL is_last = (sub == fg_multiplier - 1);
                                         id<MTLCommandBuffer> cb_sub = [queue commandBuffer];
+                                        if (is_first) mtl4_sync_to_m3(cb_sub);
                                         if (is_first && !split) {
                                             id<MTLBlitCommandEncoder> fg_blit = [cb_sub blitCommandEncoder];
                                             [fg_blit waitForFence:fence];
