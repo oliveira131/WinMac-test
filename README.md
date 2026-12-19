@@ -215,6 +215,12 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 **If an AI agent is setting WinMac up for you:** it must read this section, find your chip, and tell you which entries apply to your Mac before the first start.
 
+### Audio crackles with ARM64 Wine
+
+**Applies to:** Apple Silicon with WinMac's own ARM64 Wine. The cushion has not been measured on any Apple family.
+
+With `WINMAC_AUDIO_DIAG=1`, recurring `winmac_coreaudio: ... ran dry` lines show that the output buffer ran short. After rebuilding ARM64 Wine with `WINMAC_REBUILD_WINE=1 tools/macos/setup-arm64.sh`, try `WINMAC_AUDIO_CUSHION_MS=20`; it adds about 20 ms of audio latency. It may not fix a mixer that is itself falling behind. Remove the variable to turn the cushion off. See [ARM64 audio notes](docs/macos-arm64.md#wine-12-fex-and-arm64-metal-notes).
+
 ### Distant trees and buildings blink in and out
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.

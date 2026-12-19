@@ -163,6 +163,7 @@ When staging GPTK 4.0 beta 4 manually (preserving Apple code signatures with `di
 - **Wine 12 patches (`tools/macos/patches-wine12/`):**
   - `ntdll-skip-host-mappings.patch`: skips host-mapped regions (e.g. Metal allocations) when scanning for free Wine VA space.
   - `coreaudio-event-timer.patch`: CoreAudio event-driven timer fix.
+  - `coreaudio-underrun-cushion.patch`: reports output underruns with `WINMAC_AUDIO_DIAG=1` and optionally reserves audio with `WINMAC_AUDIO_CUSHION_MS=1..100`. This adds the chosen latency; it does not fix a mixer that falls behind. Applies to Apple Silicon; not measured on any family. Rebuild an existing ARM64 Wine with `WINMAC_REBUILD_WINE=1 tools/macos/setup-arm64.sh`. External runtimes are not modified.
   - `mmdevapi-spatial-stream-release.patch`: stops a spatial audio stream's audio client and timer thread as soon as the client releases the stream, even if spatial audio objects are released later.
   - `winemac-metal-functions.patch`: exports `macdrv_functions` so `winmac_metal.so` can attach `CAMetalLayer` to a Wine `HWND` without CrossOver, and detaches `data->client_view` so GDI flushes during fullscreen transitions do not hide the Metal view (`tools/macos/metal-bridge.sh` also auto-resizes and syncs the view on fullscreen enter/exit).
   - `wine-msync.patch`: CrossOver's LGPL 2.1+ Mach-semaphore `inproc_sync` backend for `WINEMSYNC=1`.
