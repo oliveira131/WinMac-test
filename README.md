@@ -223,6 +223,8 @@ With `WINMAC_AUDIO_DIAG=1`, recurring `winmac_coreaudio: ... ran dry` lines show
 
 For mixer cadence loss reported on an M4 Air (Apple family 9), `WINMAC_SLEEP_DIRECT=native` is an experimental alternative to `1` after rebuilding WinMac and its Metal bridge. It bypasses Wine for 2 ms sleeps, including non-audio threads' 2 ms sleeps, without adding audio buffering. Its effect on audio and frame rate has not been measured on any family.
 
+For audio degradation reported on an M4 Air (Apple family 9), WinMac now returns completed APU commands without waiting for earlier commands on other workers. This restores the earlier completion order; its effect on audio and frame rate has not been measured on any family.
+
 ### Distant trees and buildings blink in and out
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.
