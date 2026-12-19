@@ -244,6 +244,8 @@ static _Atomic u64 gap_busy_ns, gap_idle_ns, gap_big_ns, gap_big_n, gap_cbs, gap
 static _Atomic u64 scratch_skips, scratch_saved;
 // Barriers the title asked for inside compute encoders: sent / left out (WINMAC_METAL_SERIAL_NO_BARRIER), and dispatches.
 static _Atomic u64 bar_sent, bar_skipped, disp_n;
+// Barriers omitted at the end of compute or render encoders (WINMAC_METAL_FENCE_TAIL).
+static _Atomic u64 bar_tail;
 // Barriers the bridge sent of itself at a change of pipeline (WINMAC_METAL_SERIAL_COMPUTE=pipeline or direct).
 static _Atomic u64 bar_auto;
 // Indirect compute dispatches run from the title's own arguments (WINMAC_METAL_DIRECT_INDIRECT_COMPUTE), those run from
@@ -4311,6 +4313,24 @@ enum {
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 
+// Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
+static int ends_after_barrier(const u64 *w, u64 remaining, int rendering, int indirect_draws)
+{
+    if (!remaining) return 1;
+    u64 h = w[0], n = (h >> 16) & 0xffff;
+    if (n > remaining) return 0;
+    switch (h & 0xffff) {
+    case K_UPLOAD: case K_DOWNLOAD: return n == 14;
+    case K_COPY_TEXTURE: return n == 16;
+    case K_COPY: return n == 6;
+    case K_FILL: return n == 5;
+    case K_RESOLVE: return n == 7;
+    case K_END_PASS: return rendering && n == 1;
+    case K_PASS: return n == 53 && (rendering || !indirect_draws);
+    default: return 0;
+    }
+}
+
 #include "fg-ui-split.h"
 
 // Indirect records are clamped on the GPU before they run, as the D3D12
@@ -6054,6 +6074,12 @@ static NTSTATUS submit(void *p)
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
         u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
         int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
+        static dispatch_once_t tail_once;
+        static int fence_tail;
+        dispatch_once(&tail_once, ^{
+            const char *v = getenv("WINMAC_METAL_FENCE_TAIL");
+            fence_tail = v && !strcmp(v, "1");
+        });
 #if defined(__aarch64__)
         const u64 *cur_pass_o = NULL;
         MTLViewport cur_vp[16];
@@ -6618,6 +6644,13 @@ static NTSTATUS submit(void *p)
                         threadsPerThreadgroup:MTLSizeMake(o[8], o[9], o[10])];
                 break;
             case K_BARRIER:
+                // END_COMPUTE and END_RENDER publish the fence. Keep the barrier
+                // if another command could use the writes in this same encoder.
+                if (fence_tail && fence && len == 1 && ((compute && compute_dirty) || (render && render_dirty))
+                    && ends_after_barrier(w + at + len, a->words - at - len, render != nil, has_indirect_draws)) {
+                    if (profile_cpu) atomic_fetch_add(&bar_tail, 1);
+                    break;
+                }
                 // Inside a compute encoder or a render pass, a memory barrier;
                 // skip redundant barriers with no intervening work (new encoders
                 // already synchronized via `waitForFence:`).
@@ -8983,6 +9016,7 @@ static void ct_note(int i, u64 ns)
                   atomic_exchange(&rs_ns[3], 0) / 1000000, atomic_exchange(&rs_n[3], 0));
     n += snprintf(line + n, sizeof line - n, " | dispatches %llu barriers sent %llu skipped %llu at a pipeline change %llu",
                   atomic_exchange(&disp_n, 0), atomic_exchange(&bar_sent, 0), atomic_exchange(&bar_skipped, 0), atomic_exchange(&bar_auto, 0));
+    n += snprintf(line + n, sizeof line - n, " tail %llu", atomic_exchange(&bar_tail, 0));
     n += snprintf(line + n, sizeof line - n, " | indirect dispatches: direct %llu clamped %llu in %llu clamp batches, %llu encoders ended for a direct one (%llu switch only)",
                   atomic_exchange(&ind_direct, 0), atomic_exchange(&ind_clamped, 0), atomic_exchange(&ind_clamp_batches, 0), atomic_exchange(&ind_direct_splits, 0),
                   atomic_exchange(&ind_switch_splits, 0));
