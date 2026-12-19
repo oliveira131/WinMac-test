@@ -270,9 +270,17 @@ pub(crate) fn promote_audio_thread(role: &'static str) {
             };
             // SAFETY: elevates only the calling thread to `THREAD_PRIORITY_HIGHEST`.
             let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } != 0;
-            // The thread that writes each 10 ms period to the device: real-time only with WINMAC_AUDIO_OUTPUT_RT=1.
-            let output_rt = role == "audio-output" && std::env::var_os("WINMAC_AUDIO_OUTPUT_RT").is_some_and(|v| v == "1");
-            let realtime = (matches!(role, "apu-mixer" | "apu-caller" | "dsp-caller") || output_rt)
+            // The output thread can block while the device's spatial buffer drains. Keep it
+            // off the time-constraint policy so it does not compete with the mixer for real-time scheduling.
+            let output_rt_requested =
+                role == "audio-output" && std::env::var_os("WINMAC_AUDIO_OUTPUT_RT").is_some_and(|v| v == "1");
+            if output_rt_requested {
+                static OUTPUT_RT_WARNING: OnceLock<()> = OnceLock::new();
+                OUTPUT_RT_WARNING.get_or_init(|| {
+                    tracing::warn!("WINMAC_AUDIO_OUTPUT_RT=1 ignored; the blocking output thread stays off real-time policy");
+                });
+            }
+            let realtime = matches!(role, "apu-mixer" | "apu-caller" | "dsp-caller")
                 && std::env::var_os("WINMAC_AUDIO_RT").is_none_or(|v| v != "0");
             let (qos_ok, qos_status, qos_rc, rt_kr) = winmac_gpu::promote_current_thread_qos(realtime);
             // SAFETY: plain query of calling thread's Windows TID.

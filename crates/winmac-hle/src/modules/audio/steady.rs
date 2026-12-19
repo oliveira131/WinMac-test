@@ -40,12 +40,10 @@ pub(super) fn on() -> bool {
     queued::enabled() || super::super::apu::audio_diag_on() || retry() || output_marked()
 }
 
-/// The thread that writes the stream's periods is told apart for `WINMAC_SLEEP_DIRECT` and `WINMAC_AUDIO_OUTPUT_RT`.
+/// The thread that writes the stream's periods is told apart for `WINMAC_SLEEP_DIRECT`.
 fn output_marked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        super::super::sleep_direct::on() || std::env::var_os("WINMAC_AUDIO_OUTPUT_RT").is_some_and(|v| v == "1")
-    })
+    *ON.get_or_init(super::super::sleep_direct::on)
 }
 
 fn retry() -> bool {
