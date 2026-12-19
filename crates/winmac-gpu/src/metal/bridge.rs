@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 36;
+pub(crate) const ABI: u64 = 37;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +58,7 @@ pub(crate) enum Call {
     VmRemap = 27,
     VmDetach = 28,
     HostMemory = 29,
+    AudioSleep = 30,
 }
 
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
@@ -622,6 +623,23 @@ pub(crate) fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64
     // SAFETY: `ThreadQosArgs` matches `struct thread_qos_args` in `metal-bridge.sh`.
     let status = unsafe { bridge.call(Call::ThreadQos, &mut args) };
     (status == 0 && args.ok != 0, status, args.qos_rc as i64, args.rt_kr as i64)
+}
+
+#[cfg(windows)]
+pub(crate) fn native_audio_sleep() -> Result<(), i32> {
+    static SLEEP_BRIDGE: std::sync::OnceLock<Option<Bridge>> = std::sync::OnceLock::new();
+    let bridge = SLEEP_BRIDGE.get_or_init(|| {
+        let bridge = SHARED.get().copied().or_else(|| Bridge::load().ok())?;
+        // SAFETY: InitArgs contains only integers and byte arrays. ABI zero
+        // only queries the version; it does not initialize Metal.
+        let mut probe: InitArgs = unsafe { std::mem::zeroed() };
+        let status = unsafe { bridge.call(Call::Init, &mut probe) };
+        (status == 0 && probe.abi == ABI).then_some(bridge)
+    });
+    let Some(bridge) = bridge else { return Err(-1) };
+    // SAFETY: this entry takes no arguments.
+    let status = unsafe { bridge.call(Call::AudioSleep, &mut 0u32) };
+    if status == 0 { Ok(()) } else { Err(status) }
 }
 
 /// `NtQueryVirtualMemory`'s class for a module's unix library (Wine's

@@ -180,7 +180,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 36
+#define ABI 37
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -9170,6 +9170,20 @@ static NTSTATUS archive_stats(void *p)
     return 0;
 }
 
+static NTSTATUS audio_sleep(void *p)
+{
+    (void)p;
+    mach_timebase_info_data_t tb;
+    kern_return_t kr = mach_timebase_info(&tb);
+    if (kr != KERN_SUCCESS) return kr;
+    uint64_t ticks = (2000000ull * tb.denom + tb.numer - 1) / tb.numer;
+    uint64_t deadline = mach_absolute_time() + ticks;
+    do {
+        kr = mach_wait_until(deadline);
+    } while (kr == KERN_ABORTED && mach_absolute_time() < deadline);
+    return kr == KERN_ABORTED ? KERN_SUCCESS : kr;
+}
+
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     init_ct,
     nop_ct,
@@ -9201,6 +9215,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     bridge_vm_remap,
     vm_detach,
     host_memory,
+    audio_sleep,
 };
 OBJC
 /usr/bin/clang -include "$out/winmac-family.h" -arch "$clang_arch" "$@" -O2 -g -fobjc-arc -fvisibility=hidden \

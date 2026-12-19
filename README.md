@@ -221,6 +221,8 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 With `WINMAC_AUDIO_DIAG=1`, recurring `winmac_coreaudio: ... ran dry` lines show that the output buffer ran short. After rebuilding ARM64 Wine with `WINMAC_REBUILD_WINE=1 tools/macos/setup-arm64.sh`, try `WINMAC_AUDIO_CUSHION_MS=20`; it adds about 20 ms of audio latency. It may not fix a mixer that is itself falling behind. Remove the variable to turn the cushion off. See [ARM64 audio notes](docs/macos-arm64.md#wine-12-fex-and-arm64-metal-notes).
 
+For mixer cadence loss reported on an M4 Air (Apple family 9), `WINMAC_SLEEP_DIRECT=native` is an experimental alternative to `1` after rebuilding WinMac and its Metal bridge. It bypasses Wine for 2 ms sleeps, including non-audio threads' 2 ms sleeps, without adding audio buffering. Its effect on audio and frame rate has not been measured on any family.
+
 ### Distant trees and buildings blink in and out
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.
