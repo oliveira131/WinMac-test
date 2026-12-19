@@ -172,6 +172,9 @@ mod metal {
     // Plain std: the format table's tests run everywhere.
     #[allow(dead_code)]
     pub(crate) mod format;
+    #[cfg(test)]
+    #[path = "texture/detile_gpu.rs"]
+    mod detile_gpu;
     pub(crate) mod mipcard;
 }
 // Streamed mip levels on the card only, under handles (`WINMAC_MIPS_ON_CARD`).

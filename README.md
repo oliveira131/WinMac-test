@@ -249,6 +249,12 @@ For mixer cadence loss reported on an M4 Air (Apple family 9), `WINMAC_SLEEP_DIR
 
 For audio degradation reported on an M4 Air (Apple family 9), WinMac now returns completed APU commands without waiting for earlier commands on other workers. This restores the earlier completion order; its effect on audio and frame rate has not been measured on any family.
 
+### Experimental GPU texture detiling
+
+**Applies to:** Apple family 9; measured on M4 Max only, not on M4 Air. Other families are unmeasured.
+
+`WINMAC_GPU_DETILE=1` moves eligible full block-compressed texture detiling from the CPU to the GPU. It is off by default. An earlier revision on an M4 Max with 64 GB was within run-to-run variation; it may add GPU work and staging memory on other Macs. Most streamed mip handles still use CPU detiling. Set it to `0` to return to CPU detiling. A rebuilt Metal bridge is required.
+
 ### Distant trees and buildings blink in and out
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.
