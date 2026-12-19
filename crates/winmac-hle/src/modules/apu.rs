@@ -315,6 +315,8 @@ struct AudioDiag {
 }
 
 static DIAG: OnceLock<Mutex<AudioDiag>> = OnceLock::new();
+static DIAG_LOCK_WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+static RESULT_LOCK_WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
 
 fn diag() -> &'static Mutex<AudioDiag> {
     DIAG.get_or_init(|| {
@@ -786,10 +788,14 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
         return 0;
     }
     promote_audio_thread("apu-mixer");
+    #[cfg(windows)]
+    super::sleep_direct::mark_mixer_thread();
     if audio_diag_on() {
         let now = Instant::now();
         let tid = current_tid();
+        let lock_start = Instant::now();
         let mut d = diag().lock().unwrap_or_else(|e| e.into_inner());
+        DIAG_LOCK_WAIT_MAX_US.fetch_max(lock_start.elapsed().as_micros() as u64, Ordering::Relaxed);
         if let Some(prev) = d.last_poll {
             let gap_us = now.duration_since(prev).as_micros() as u64;
             d.gap_max_us = d.gap_max_us.max(gap_us);
@@ -830,6 +836,8 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
                 dsp_cmds,
                 dsp_ms = format_args!("{:.1}", dsp_us as f64 / 1000.0),
                 dsp_max_ms = format_args!("{:.2}", dsp_max_us as f64 / 1000.0),
+                diag_lock_max_us = DIAG_LOCK_WAIT_MAX_US.swap(0, Ordering::Relaxed),
+                result_lock_max_us = RESULT_LOCK_WAIT_MAX_US.swap(0, Ordering::Relaxed),
                 "audio diag"
             );
             d.window_start = now;
@@ -844,7 +852,11 @@ pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u
     }
     // SAFETY: a connection from `XApuConnect`.
     let connection = unsafe { &*handle };
+    let lock_start = audio_diag_on().then(Instant::now);
     let state = lock(connection);
+    if let Some(start) = lock_start {
+        RESULT_LOCK_WAIT_MAX_US.fetch_max(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
     if !total.is_null() {
         // SAFETY: optional out parameter.
         unsafe { total.write(state.dequeued) };
