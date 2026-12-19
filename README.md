@@ -268,6 +268,8 @@ If you stay on v0.1.10, turn that sharing off. It uses about 1 GiB more GPU memo
 
 Take the switch out again once you have updated.
 
+For mixer cadence loss reported on an M4 Air (Apple family 9), `WINMAC_SLEEP_DIRECT=native` is an experimental alternative to `1` after rebuilding WinMac and its Metal bridge. It bypasses Wine for 2 ms sleeps, including non-audio threads' 2 ms sleeps, without adding audio buffering. Its effect on audio and frame rate has not been measured on any family.
+
 ### Distant trees and buildings blink in and out
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.
