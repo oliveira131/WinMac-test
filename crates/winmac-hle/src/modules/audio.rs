@@ -556,6 +556,14 @@ impl Context {
     fn channels(self) -> usize {
         1 + self.field(1, 29, 1) as usize
     }
+
+    fn finish_input(self, current: u32) {
+        // Switch before releasing the old input: the title can refill it
+        // immediately, even while the output ring is still full.
+        self.set_field(2, 0, 26, 0);
+        self.set_field(4, 31, 1, 1 - current);
+        self.set_field(0, 20 + current, 1, 0);
+    }
 }
 
 impl Xma {
@@ -793,8 +801,15 @@ fn pump(context: Context, voice: &mut Voice) {
         return;
     }
     while context.field(1, 31, 1) == 1 {
-        if voice.pcm.len() < SAMPLES_PER_BLOCK && !decode(context, voice) {
-            return;
+        if voice.pcm.len() < SAMPLES_PER_BLOCK {
+            if !decode(context, voice) {
+                return;
+            }
+            // The initial skip can consume a whole frame. Try the following
+            // frame now, but never spin on a loop that produces no samples.
+            if voice.pcm.is_empty() && !decode(context, voice) {
+                return;
+            }
         }
         let Some(write) = fill_block(context, voice, Writer::Decoder) else {
             return;
@@ -851,28 +866,27 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         context.set_field(4, 31, 1, current);
         context.set_field(2, 0, 26, 0);
     }
-    let (address, packets) = match current {
-        0 => (context.get(5), context.field(0, 0, 12)),
-        _ => (context.get(6), context.field(1, 0, 12)),
+    let pin = |index: u32| {
+        if valid & (1 << index) == 0 {
+            return None;
+        }
+        let address = context.get(5 + index as usize) & !0x7ff;
+        let packets = context.field(index as usize, 0, 12) as usize;
+        // SAFETY: both pins are dropped before clearing a valid-input bit.
+        unsafe { Input::pin(address, packets * xma::PACKET_BYTES) }
     };
-    let read = context.field(2, 0, 26) as usize;
-    let mut at = read;
-    // Pin the packet buffer without holding `HEAP` during frame extraction.
-    let frame = {
-        // SAFETY: `current` was selected from the valid inputs above. The
-        // decoder releases it only after copying the frame to private scratch.
-        let input = unsafe { Input::pin(address & !0x7ff, packets as usize * xma::PACKET_BYTES) };
-        input.and_then(|input| {
-            let data = input.bytes();
-            if at < 32 {
-                at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
-            }
-            xma::read_frame(data, at)
+    let frame = pin(current).and_then(|input| {
+        let data = input.bytes();
+        let read = context.field(2, 0, 26) as usize;
+        let at = if read < 32 { xma::first_frame(data, 0)? } else { read };
+        xma::read_frame(data, at).or_else(|| {
+            let next = pin(1 - current)?;
+            xma::read_split_frame(data, at, next.bytes())
         })
-    };
+    });
     let Some(frame) = frame else {
         // This input is used up (or its mapping was freed).
-        context.set_field(0, 20 + current, 1, 0);
+        context.finish_input(current);
         return true;
     };
     let decoder = voice.decoder.get_or_insert_with(|| {
@@ -885,7 +899,7 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         voice.trace.bad_frames += 1;
         if voice.trace.bad_frames <= 2 {
             tracing::debug!(
-                at,
+                at = frame.start,
                 bits = frame.bits,
                 head = ?&frame.data[..frame.data.len().min(8)],
                 %e,
@@ -919,9 +933,10 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         voice.skip = context.field(1, 17, 3) as usize * xma::SUBFRAME_SAMPLES;
     }
     if next == 0 {
-        context.set_field(0, 20 + current, 1, 0);
+        context.finish_input(current);
+    } else {
+        context.set_field(2, 0, 26, next as u32);
     }
-    context.set_field(2, 0, 26, next as u32);
     true
 }
 
@@ -1674,6 +1689,103 @@ mod tests {
         let block = |n: usize| &ring[n * 0x100..(n + 1) * 0x100];
         assert!([0, 2, 3].iter().all(|&n| block(n).iter().all(|&b| b == 0)));
         assert!(block(1).iter().all(|&b| b == 0x55));
+    }
+
+    #[test]
+    fn xma_refills_after_skipping_the_first_frame_without_waiting_for_another_pass() {
+        let _serial = lock(&CONTEXT_TESTS);
+        let stream = silent_stream();
+        let (input, input_apu) = heap_alloc(stream.len(), 0x800).unwrap();
+        let (output, output_apu) = heap_alloc(4 * BLOCK_BYTES, 256).unwrap();
+        // SAFETY: both allocations belong to this isolated voice.
+        unsafe {
+            std::ptr::copy_nonoverlapping(stream.as_ptr(), input, stream.len());
+            output.write_bytes(0x55, 4 * BLOCK_BYTES);
+        }
+        let mut words = [0u32; 16];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        context.set(0, 2 | 1 << 20 | 4 << 22);
+        context.set(1, 1 << 31 | 3 << 27 | 4 << 24);
+        context.set(5, input_apu);
+        context.set(7, output_apu);
+        xma.enable_with(0, |_| {});
+        assert!(xma.pump());
+        assert_eq!(context.field(1, 31, 1), 0, "the second frame fills the ring");
+        assert_eq!(context.field(2, 0, 26), 94, "the next frame is the third");
+        // SAFETY: the isolated decoder has finished writing the ring.
+        assert_eq!(unsafe { std::slice::from_raw_parts(output, 4 * BLOCK_BYTES) }, &[0; 4 * BLOCK_BYTES]);
+        heap_free(input);
+        heap_free(output);
+    }
+
+    #[test]
+    fn xma_keeps_a_frame_split_between_the_two_input_buffers() {
+        let _serial = lock(&CONTEXT_TESTS);
+        let mut stream = silent_stream();
+        let packet = xma::PACKET_BYTES;
+        // Split the first 31-bit frame after 16 bits. Packet two also holds
+        // a complete frame starting 15 bits into its payload.
+        let start = packet * 8 - 16;
+        let frame = u32::from_be_bytes(stream[4..8].try_into().unwrap()) & !1;
+        stream[..4].copy_from_slice(&(1u32 << 26 | ((start - 32) as u32) << 11).to_be_bytes());
+        stream[packet - 2..packet].copy_from_slice(&frame.to_be_bytes()[..2]);
+        stream[packet..packet + 4].copy_from_slice(&(1u32 << 26 | 15 << 11).to_be_bytes());
+        let payload = (u64::from(frame) << 48) | (u64::from(frame) << 17);
+        stream[packet + 4..packet + 12].copy_from_slice(&payload.to_be_bytes());
+        let (input, input_apu) = heap_alloc(stream.len(), 0x800).unwrap();
+        let (output, output_apu) = heap_alloc(8 * BLOCK_BYTES, 256).unwrap();
+        // SAFETY: the input allocation holds both synthetic packets.
+        unsafe { std::ptr::copy_nonoverlapping(stream.as_ptr(), input, stream.len()) };
+        let mut words = [0u32; 16];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        context.set(0, 1 | 3 << 20 | 8 << 22);
+        context.set(1, 1 << 31 | 3 << 27 | 1);
+        context.set(5, input_apu);
+        context.set(6, input_apu + packet as u32);
+        context.set(7, output_apu);
+        xma.enable_with(0, |_| {});
+        assert!(xma.pump());
+        let slot = lock(&xma.voices[0]);
+        let trace = &slot.as_ref().unwrap().trace;
+        assert_eq!(trace.frames, 2);
+        assert_eq!(trace.bad_frames, 0);
+        assert_eq!(trace.produced, 2 * xma::FRAME_SAMPLES);
+        assert_eq!(context.field(0, 20, 2), 0);
+        assert_eq!(context.field(1, 31, 1), 0);
+        heap_free(input);
+        heap_free(output);
+    }
+
+    #[test]
+    fn xma_refilling_a_released_input_cannot_overtake_the_other_input() {
+        let _serial = lock(&CONTEXT_TESTS);
+        let stream = silent_stream();
+        let (input, input_apu) = heap_alloc(stream.len(), 0x800).unwrap();
+        let (output, output_apu) = heap_alloc(4 * BLOCK_BYTES, 256).unwrap();
+        // SAFETY: the allocation holds both test packets.
+        unsafe { std::ptr::copy_nonoverlapping(stream.as_ptr(), input, stream.len()) };
+        let mut words = [0u32; 16];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        context.set(0, 1 | 3 << 20 | 4 << 22);
+        context.set(1, 1 << 31 | 3 << 27 | 1);
+        context.set(5, input_apu);
+        context.set(6, input_apu + xma::PACKET_BYTES as u32);
+        context.set(7, output_apu);
+        xma.enable_with(0, |_| {});
+        for released in [0, 1, 0, 1] {
+            for _ in 0..3 {
+                context.set_field(1, 31, 1, 1);
+                assert!(xma.pump());
+            }
+            assert_eq!(context.field(0, 20, 2), 1 << (1 - released));
+            // The producer can reuse this packet as soon as its valid bit clears.
+            context.set_field(0, 20 + released, 1, 1);
+        }
+        heap_free(input);
+        heap_free(output);
     }
 
     #[test]

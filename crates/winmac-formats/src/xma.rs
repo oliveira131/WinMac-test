@@ -78,12 +78,22 @@ pub struct Frame {
 
 /// Bit positions in a buffer of packets, skipping each packet's header and
 /// the packets of other streams.
+#[derive(Clone, Copy)]
 struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
+    continuation: Option<&'a [u8]>,
 }
 
-impl Cursor<'_> {
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8], pos: usize) -> Self {
+        Self {
+            data,
+            pos,
+            continuation: None,
+        }
+    }
+
     fn bit(&mut self) -> Option<u32> {
         if self.pos.is_multiple_of(PACKET_BITS) {
             // Leaving a packet: jump over the other streams' packets.
@@ -91,6 +101,10 @@ impl Cursor<'_> {
             if previous > 0 {
                 let skip = packet(self.data, previous - 1)?.skip as usize;
                 self.pos = (previous + skip) * PACKET_BITS;
+                if self.pos / 8 == self.data.len() {
+                    self.data = self.continuation.take()?;
+                    self.pos = 0;
+                }
             }
             self.pos += HEADER_BITS;
         }
@@ -127,13 +141,30 @@ impl Cursor<'_> {
 /// Reads the frame starting at bit `start` (a frame start inside a packet's
 /// payload) of `data`, a buffer of whole packets of one stream.
 pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
-    let mut cursor = Cursor { data, pos: start };
-    let bits = cursor.bits(LENGTH_BITS)? as usize;
+    read_frame_from(Cursor::new(data, start))
+}
+
+/// Finish a frame that runs off the current input into the next one's
+/// leading continuation bits. The next frame starts in the other input,
+/// so `next` remains relative to the first buffer and is `None`.
+pub fn read_split_frame(data: &[u8], start: usize, next: &[u8]) -> Option<Frame> {
+    if start / 8 >= data.len() || next.len() < PACKET_BYTES {
+        return None;
+    }
+    let mut cursor = Cursor::new(data, start);
+    cursor.continuation = Some(next);
+    read_frame_from(cursor)
+}
+
+fn read_frame_from(mut cursor: Cursor<'_>) -> Option<Frame> {
+    let start = cursor.pos;
+    let split = cursor.continuation.is_some();
+    let mut length = cursor;
+    let bits = length.bits(LENGTH_BITS)? as usize;
     if bits <= LENGTH_BITS as usize || bits == 0x7fff {
         return None;
     }
     let mut out = Vec::with_capacity(bits.div_ceil(8));
-    let mut cursor = Cursor { data, pos: start };
     for _ in 0..bits / 8 {
         out.push(cursor.byte()?);
     }
@@ -142,7 +173,31 @@ pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
         out.push((cursor.bits(tail)? << (8 - tail)) as u8);
     }
     let end = cursor.pos;
-    let next = next_frame(data, start, end);
+    let next = if split {
+        if cursor.continuation.is_some() {
+            return None;
+        }
+        // A truncated or malformed frame must not consume a new frame from
+        // the next input. Its first frame offset must match the tail exactly.
+        let mut index = 0;
+        loop {
+            let header = packet(cursor.data, index)?;
+            if header.frames != 0 {
+                let offset = HEADER_BITS + header.first_frame_bit as usize;
+                if offset >= PACKET_BITS || index * PACKET_BITS + offset != end {
+                    return None;
+                }
+                break;
+            }
+            if (index + 1) * PACKET_BITS >= end {
+                break;
+            }
+            index += 1 + header.skip as usize;
+        }
+        None
+    } else {
+        next_frame(cursor.data, start, end)
+    };
     Some(Frame {
         data: out,
         bits,
@@ -160,7 +215,7 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
     let mut at = index * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
     let mut number = 0;
     while at < start {
-        let mut cursor = Cursor { data, pos: at };
+        let mut cursor = Cursor::new(data, at);
         let bits = cursor.bits(LENGTH_BITS)? as usize;
         // The same rule as `read_frame`: a length that does not cover its own
         // field is not a frame. A zero length would never move `at`, so a
@@ -181,15 +236,22 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
     if end.is_multiple_of(PACKET_BITS) || (last && end / PACKET_BITS == index) || ends_in_packet_without_frames {
         // The next frame begins in the next packet of this stream that has one;
         // a packet with none (a frame spans all of it) holds no start.
-        let mut next = (end - 1) / PACKET_BITS + 1 + packet(data, (end - 1) / PACKET_BITS)?.skip as usize;
-        let mut header = packet(data, next)?;
-        while header.frames == 0 {
-            next += 1 + header.skip as usize;
-            header = packet(data, next)?;
-        }
-        end = next * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
+        let next = (end - 1) / PACKET_BITS + 1 + packet(data, (end - 1) / PACKET_BITS)?.skip as usize;
+        end = first_frame(data, next)?;
     }
     (end / 8 < data.len()).then_some(end)
+}
+
+/// The first new frame, skipping packets that only continue an earlier frame.
+pub fn first_frame(data: &[u8], mut index: usize) -> Option<usize> {
+    loop {
+        let header = packet(data, index)?;
+        if header.frames != 0 {
+            let offset = HEADER_BITS + header.first_frame_bit as usize;
+            return (offset < PACKET_BITS).then_some(index * PACKET_BITS + offset);
+        }
+        index += 1 + header.skip as usize;
+    }
 }
 
 // Bitstream reading inside a frame.
@@ -1686,6 +1748,36 @@ mod tests {
         assert_eq!(frame.next, None);
     }
 
+    #[test]
+    fn split_frame_matches_contiguous_data_even_when_the_length_is_split() {
+        let bits = 93;
+        for prefix in [1, 7, 15, 42, 92] {
+            let mut data = vec![0; 2 * PACKET_BYTES];
+            let at = PACKET_BITS - prefix;
+            let tail = bits - prefix;
+            put_bits(&mut data, 0, 32, 1 << 26 | ((at - HEADER_BITS) as u32) << 11);
+            put_bits(&mut data, PACKET_BITS, 32, 1 << 26 | (tail as u32) << 11);
+            for bit in 0..bits {
+                let value = if bit < LENGTH_BITS as usize {
+                    bits >> (LENGTH_BITS as usize - 1 - bit) & 1
+                } else {
+                    usize::from(bit % 3 == 1)
+                };
+                let pos = at + bit + if bit < prefix { 0 } else { HEADER_BITS };
+                put_bits(&mut data, pos, 1, value as u32);
+            }
+            let reference = read_frame(&data, at).unwrap();
+            let (first, second) = data.split_at_mut(PACKET_BYTES);
+            assert!(read_frame(first, at).is_none());
+            let frame = read_split_frame(first, at, second).unwrap();
+            assert_eq!((frame.bits, frame.data, frame.next), (bits, reference.data, None));
+            assert_eq!(first_frame(second, 0), Some(HEADER_BITS + tail));
+            // A packet starting a new frame immediately cannot supply the missing bits.
+            second[..4].copy_from_slice(&(1u32 << 26).to_be_bytes());
+            assert!(read_split_frame(first, at, second).is_none());
+        }
+    }
+
     /// A frame that crosses a packet where no frame begins (a full
     /// continuation) and ends in another such packet, followed by padding: the
     /// next frame is the first one of the next packet that has frames, not the
@@ -1712,6 +1804,10 @@ mod tests {
         let frame = read_frame(&data, second).unwrap();
         assert_eq!(frame.bits, bits);
         assert_eq!(frame.next, Some(3 * PACKET_BITS + HEADER_BITS));
+        let (left, right) = data.split_at(PACKET_BYTES);
+        let split = read_split_frame(left, second, right).unwrap();
+        assert_eq!(split.data, frame.data);
+        assert_eq!(first_frame(right, 0), Some(2 * PACKET_BITS + HEADER_BITS));
         assert_eq!(read_frame(&data, 3 * PACKET_BITS + HEADER_BITS).unwrap().next, None);
     }
 
@@ -1942,8 +2038,8 @@ mod tests {
         data[PACKET_BYTES..2 * PACKET_BYTES].fill(0xee);
         for edge in [HEADER_BITS + 8, PACKET_BITS, 3 * PACKET_BITS] {
             for pos in edge - 8..=edge {
-                let mut bytes = Cursor { data: &data, pos };
-                let mut bits = Cursor { data: &data, pos };
+                let mut bytes = Cursor::new(&data, pos);
+                let mut bits = Cursor::new(&data, pos);
                 let expected = bits.bits(8).map(|v| v as u8);
                 assert_eq!(bytes.byte(), expected, "bit {pos}");
                 if expected.is_some() {
