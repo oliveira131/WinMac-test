@@ -2211,11 +2211,26 @@ static NTSTATUS present(void *p)
                     NSUInteger out_w = src.width, out_h = src.height;
                     MTLTextureUsage col_u = MTLTextureUsageShaderRead;
                     MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
-                    BOOL size_ok = fg_project_compile(device)
-                        && fg_project_size(in_w, in_h, out_w, out_h)
-                        && fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead);
+                    BOOL compiled = fg_project_compile(device);
+                    BOOL grid_ok = fg_project_multi_size(in_w, in_h, out_w, out_h);
+                    BOOL source_ok = fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead);
+                    BOOL size_ok = compiled && grid_ok && source_ok;
                     if (!size_ok) {
                         fg_idle(7, "snapshot or source incompatible with multi-frame FG");
+                        static NSUInteger last_in_w, last_in_h, last_out_w, last_out_h, last_format, last_usage;
+                        static int last_compiled = -1, last_grid_ok = -1, last_source_ok = -1;
+                        static unsigned notices;
+                        if (notices < 16 && (last_in_w != in_w || last_in_h != in_h || last_out_w != out_w ||
+                            last_out_h != out_h || last_format != src.pixelFormat || last_usage != src.usage ||
+                            last_compiled != compiled || last_grid_ok != grid_ok || last_source_ok != source_ok)) {
+                            last_in_w = in_w; last_in_h = in_h; last_out_w = out_w; last_out_h = out_h;
+                            last_format = src.pixelFormat; last_usage = src.usage;
+                            last_compiled = compiled; last_grid_ok = grid_ok; last_source_ok = source_ok;
+                            ++notices;
+                            fprintf(stderr, "winmac_metal: multi-frame FG inputs: grid=%lux%lu output=%lux%lu format=%lu usage=0x%lx compiled=%d grid_ok=%d source_ok=%d\n",
+                                    (unsigned long)in_w, (unsigned long)in_h, (unsigned long)out_w, (unsigned long)out_h,
+                                    (unsigned long)src.pixelFormat, (unsigned long)src.usage, compiled, grid_ok, source_ok);
+                        }
                     } else {
                         BOOL cut = (fg_snap_dt > 0.180f || (fg_prev_time_ns && now_ns() - fg_prev_time_ns > 180000000ull));
                         int prev_matches = atomic_load_explicit(&fg_prev_ready, memory_order_acquire)
@@ -2306,8 +2321,9 @@ static NTSTATUS present(void *p)
                                         BOOL projected = fg_project_encode_at(
                                             cb_sub, fence, cur_c, fg_prev_color, src, out_c,
                                             fg_depth_r32f, fg_motion_snap, mv_sx, mv_sy, fov_d,
-                                            fg_snap_depth_rev != 0, reset_fg && is_first, t, is_first, is_last);
+                                            fg_snap_depth_rev != 0, reset_fg, t, is_first, is_last, YES);
                                         if (!projected) {
+                                            fg_idle(12, "multi-frame projection encoding failed");
                                             d_sub = nil;
                                             break;
                                         }
@@ -2343,8 +2359,10 @@ static NTSTATUS present(void *p)
                                         sub_done++;
                                     }
                                     if (sub_done > 0) {
-                                        u64 fg_seq = ++fg_interp_count;
-                                        if (fg_seq == 1) {
+                                        ++fg_interp_count;
+                                        static unsigned multi_noticed;
+                                        if (sub_done == fg_multiplier - 1 && !(multi_noticed & (1u << fg_multiplier))) {
+                                            multi_noticed |= 1u << fg_multiplier;
                                             fprintf(stderr,
                                                     "winmac_metal: Projected %dx Frame Generation active (world=%lux%lu fmt=%lu, mv/depth=%lux%lu, mv_scale=%.2f,%.2f, fov=%.1f)\n",
                                                     fg_multiplier, (unsigned long)out_w, (unsigned long)out_h,
@@ -2352,7 +2370,8 @@ static NTSTATUS present(void *p)
                                                     mv_sx, mv_sy, fov_d);
                                         }
                                         fg_was_projected = YES;
-                                        fg_need_reset = 0;
+                                        fg_need_reset = sub_done != fg_multiplier - 1;
+                                        if (fg_need_reset) fg_project_ready = NO;
                                         present_src = split ? src : cur_c;
                                         id<MTLTexture> tmp_t = fg_prev_color; fg_prev_color = fg_curr_color; fg_curr_color = tmp_t;
                                         u64 tmp_u;

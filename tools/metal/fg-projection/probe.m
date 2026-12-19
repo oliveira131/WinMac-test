@@ -132,6 +132,8 @@ static void init(void)
         W, H, MTLPixelFormatRGBA8Unorm,
         fx.outputTextureUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite);
     check(!fg_project_size(960, 544, 1920, 1080), "adaptive grid off by default");
+    check(fg_project_multi_size(960, 544, 1920, 1080), "multi-frame 50% grid");
+    check(!fg_project_multi_size(960, 544, 1920, 1081), "multi-frame unsupported output");
 #if defined(ADAPTIVE)
     fg_project_adaptive = YES;
 #endif

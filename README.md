@@ -219,7 +219,7 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 **Applies to:** Apple Silicon, families 7 to 10. The 3x and 4x modes have not been measured on any family, including M4 (family 9).
 
-The F10 **FG multiplier** option or `WINMAC_FG_MULTIPLIER=3` / `4` selects projected compute interpolation instead of the default 2x mode. It needs frame generation enabled and may cost GPU time or produce artifacts; its performance and visual quality are not yet measured. Set it back to `2` to restore the usual interpolation.
+The F10 **FG multiplier** option or `WINMAC_FG_MULTIPLIER=3` / `4` selects projected compute interpolation instead of the default 2x mode. It needs frame generation enabled and may cost GPU time or produce artifacts; its performance and visual quality are not yet measured. The experimental path accepts the 960x544 render grid at 1920x1080 output, but has not been tested on M4 Air. Set it back to `2` to restore the usual interpolation.
 
 ### The game closes at the start on M1 and M2 (v0.1.10)
 

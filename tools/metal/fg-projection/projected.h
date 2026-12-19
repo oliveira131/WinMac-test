@@ -20,6 +20,12 @@ static BOOL fg_project_size(NSUInteger w, NSUInteger h, NSUInteger outW, NSUInte
     return outW == 2560 && outH == 1440 && w == 1280 && h == 720;
 }
 
+static BOOL fg_project_multi_size(NSUInteger w, NSUInteger h, NSUInteger outW, NSUInteger outH)
+{
+    return fg_project_size(w, h, outW, outH)
+        || (w == 960 && h == 544 && outW == 1920 && outH == 1080);
+}
+
 typedef struct {
     uint32_t w, h, outW, outH;
     float sx, sy;
@@ -448,7 +454,7 @@ static BOOL fg_project_match(id<MTLTexture> tex, MTLPixelFormat fmt, NSUInteger 
 static BOOL fg_project_encode_at(
     id<MTLCommandBuffer> cb, id<MTLFence> gate, id<MTLTexture> current, id<MTLTexture> previous,
     id<MTLTexture> ui, id<MTLTexture> dst, id<MTLTexture> depth, id<MTLTexture> mv, float sx, float sy,
-    float fov, BOOL reverse, BOOL reset, float t, BOOL runCamera, BOOL advanceHistory)
+    float fov, BOOL reverse, BOOL reset, float t, BOOL runCamera, BOOL advanceHistory, BOOL multiGrid)
 {
     BOOL valid = fg_project_ready && !reset;
     if (advanceHistory) fg_project_ready = NO;
@@ -456,7 +462,7 @@ static BOOL fg_project_encode_at(
     MTLPixelFormat fmt = MTLPixelFormatRGBA8Unorm;
     MTLTextureUsage read = MTLTextureUsageShaderRead;
     if (!cb || !gate || !isfinite(fov) || fov < 5.0f || fov > 150.0f || !isfinite(t) || t <= 0.0f || t >= 1.0f ||
-        !fg_project_size(w, h, outW, outH) ||
+        !(multiGrid ? fg_project_multi_size(w, h, outW, outH) : fg_project_size(w, h, outW, outH)) ||
         !isfinite(sx) || !isfinite(sy) || fabsf(sx) > w || fabsf(sy) > h || !sx || !sy ||
         previous == current || previous == dst || dst == current || dst == ui || ui == current ||
         previous == ui || !fg_project_match(current, fmt, outW, outH, read) ||
@@ -546,5 +552,5 @@ static BOOL fg_project_encode(
     float fov, BOOL reverse, BOOL reset)
 {
     return fg_project_encode_at(cb, gate, current, previous, ui, dst, depth, mv, sx, sy, fov, reverse, reset,
-                                0.5f, YES, YES);
+                                0.5f, YES, YES, NO);
 }
