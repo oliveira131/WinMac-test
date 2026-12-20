@@ -215,6 +215,12 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 **If an AI agent is setting WinMac up for you:** it must read this section, find your chip, and tell you which entries apply to your Mac before the first start.
 
+### Experimental buffer lookup cache
+
+**Applies to:** Apple Silicon, families 7 to 10. A synthetic benchmark measured the optimization on M5 Pro (family 10) only; M4 Air (family 9) gameplay results are not controlled.
+
+`WINMAC_HOLDING_CACHE_HASH=1` tries a different cache index for aligned buffer lookups. It is off by default; it can reduce CPU work for some access patterns but can also be slower for others. Remove the variable or set it to `0` to restore the previous index.
+
 ### Faster defaults from 20 Dec 2026: what to switch off if something breaks
 
 **Applies to:** every Apple family. Measured on family 10 (M5) and family 9 (M4 Max); families 7 and 8 (M1, M2) are not measured yet.
