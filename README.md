@@ -211,6 +211,10 @@ Frame generation (on by default, macOS 26) doubles the frames shown in every mod
 
 ## Known issues and fixes
 
+### Experimental smaller buffer heaps
+
+**Applies to:** Apple Silicon families 7 to 10. Measured on M5 Pro (family 10) only; M4 Air (family 9) has not been measured. A new heap can stall a frame while macOS makes it resident. The launcher uses 32 MiB heaps on M5; on other chips, try `WINMAC_METAL_BUF_HEAP_MB=32` to test for shorter stalls. Smaller heaps can require more frequent allocations and need not improve FPS. Remove the override to restore the previous default (64 MiB with the `16gb` set, otherwise 256 MiB).
+
 Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is family 7, M2 is family 8, M3 and M4 are family 9, M5 is family 10. `sysctl -n machdep.cpu.brand_string` prints your chip. A fix marked for another family may only cost you frame rate.
 
 **If an AI agent is setting WinMac up for you:** it must read this section, find your chip, and tell you which entries apply to your Mac before the first start.
