@@ -195,28 +195,55 @@ fn yield_or_nap(window: Duration, call: &'static str, yield_now: impl FnOnce()) 
     RUN.with(|r| r.set(run.map(|(start, _)| (start, Instant::now()))));
 }
 
-/// Sleeps 100 us. Wine's `NtDelayExecution` takes a relative time in 100 ns units (negative)
-/// and sleeps with a microsecond timer, where a timed `Sleep` or wait goes to whole
-/// milliseconds. False when ntdll lacks it.
+/// A relative event wait avoids NtDelayExecution's sched_yield before sleeping.
+/// Request 100 us in NT's 100 ns units, without the millisecond rounding of Win32 waits.
 #[cfg(windows)]
 fn nap() -> bool {
-    type Delay = unsafe extern "system" fn(u8, *const i64) -> i32;
-    let Some(address) = delay_address() else { return false };
-    // SAFETY: ntdll's NtDelayExecution(BOOLEAN alertable, const LARGE_INTEGER *interval)
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::STATUS_TIMEOUT;
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    if FAILED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some((address, event)) = nap_wait() else { return false };
+    type Wait = unsafe extern "system" fn(*mut std::ffi::c_void, u8, *const i64) -> i32;
+    // SAFETY: ntdll's NtWaitForSingleObject(HANDLE, BOOLEAN, const LARGE_INTEGER *)
     // returns an NTSTATUS.
-    let delay = unsafe { std::mem::transmute::<usize, Delay>(address) };
+    let wait = unsafe { std::mem::transmute::<usize, Wait>(address) };
     let interval: i64 = -1000;
-    // SAFETY: not alertable; the interval outlives the call.
-    unsafe { delay(0, &interval) };
-    true
+    // SAFETY: the live event is never signalled; the non-alertable wait ends at its deadline.
+    let status = unsafe { wait(event as _, 0, &interval) };
+    if status == STATUS_TIMEOUT {
+        return true;
+    }
+    if !FAILED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(status, "{BACKOFF}: event wait failed; using the title's original yields");
+    }
+    false
 }
 
-/// ntdll's `NtDelayExecution`, looked up once: first while the modules are made, so a title
-/// thread's first nap takes no loader lock.
+/// Initialize before title threads run, not while a thread holds a title lock.
 #[cfg(windows)]
-fn delay_address() -> Option<usize> {
-    static DELAY: OnceLock<Option<usize>> = OnceLock::new();
-    *DELAY.get_or_init(|| crate::host::function("ntdll.dll", "NtDelayExecution"))
+fn nap_wait() -> Option<(usize, usize)> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    static WAIT: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let Some(address) = crate::host::function("ntdll.dll", "NtWaitForSingleObject") else {
+            tracing::warn!("{BACKOFF}: no NtWaitForSingleObject; using original yields");
+            return None;
+        };
+        // SAFETY: an unnamed, unsignalled manual-reset event, kept for the process's life.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            // SAFETY: query the calling thread's error immediately after CreateEventW.
+            let error = unsafe { GetLastError() };
+            tracing::warn!(error, "{BACKOFF}: event creation failed; using original yields");
+            return None;
+        }
+        tracing::info!("{BACKOFF}: event waits without Wine's pre-sleep yield (requested 100 us)");
+        Some((address, event as usize))
+    })
 }
 
 /// The title's `SwitchToThread`, backed off as `Sleep(0)` is (`WINMAC_SPIN_BACKOFF`).
@@ -238,9 +265,7 @@ extern "system" fn SwitchToThread() -> windows_sys::core::BOOL {
 
 #[cfg(windows)]
 pub(crate) fn backoff_module() -> HleModule {
-    if delay_address().is_none() {
-        tracing::warn!("{BACKOFF}: ntdll has no NtDelayExecution, the title's yields stay");
-    }
+    let _ = nap_wait();
     HleModule {
         name: "spin_backoff",
         dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-processthreads-*"],
@@ -310,5 +335,23 @@ mod tests {
         let (run, nap) = step(run.map(|(s, _)| (s, at(600))), at(1700), window);
         assert!(!nap);
         assert_eq!(run.map(|(s, _)| s), Some(at(1700)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_backoff_waits_expire_without_signalling_the_shared_event() {
+        assert!(nap_wait().is_some());
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..4 {
+                        assert!(nap(), "the shared event must time out for each waiter");
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
     }
 }
