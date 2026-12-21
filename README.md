@@ -229,6 +229,12 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 - Flicker, missing shadows or reflections: `WINMAC_METAL_BARRIER_FILTER=0 WINMAC_METAL_SCOPED_BARRIERS=0 WINMAC_METAL_SERIAL_COMPUTE=1`.
 - Wrong colours, black spots or NaN-looking pixels: `WINMAC_DXIL_FAST_MATH=0 WINMAC_FAST_LEGACY_MUL=0 WINMAC_FAST_MATH=0`.
 
+### Frame rate that falls as a MacBook Air warms: fewer busy cores
+
+**Applies to:** Apple family 9, the base M3 and M4 only (the chips of the fanless MacBook Air). Not measured yet; other chips, M3 and M4 Pro and Max included, are left as they were.
+
+A MacBook Air has no fan: as it warms, the CPU and GPU share less power, and the frame rate falls. Some of the title's threads wait by calling `Sleep(0)` or `SwitchToThread` again and again, which keeps a core busy for nothing. On these chips the launcher sets `WINMAC_SPIN_BACKOFF=1`: such a thread naps 100 us per call once it has waited that way for 500 us (audio threads are left alone), at the cost of up to about 0.1 ms more before it notices what it waited for. If the frame rate is lower or the sound stutters, set `WINMAC_SPIN_BACKOFF=0` (**WinMac.app:** under **Advanced**; **command line:** in front of the launcher) and tell us. `docs/tuning.md` has the details.
+
 ### A MacBook screen with no black bars, and Series X defaults (v0.1.14)
 
 **Applies to:** every Apple family. Played on family 10 (M5 Pro) only; not checked on families 7, 8 and 9.

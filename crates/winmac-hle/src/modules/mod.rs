@@ -100,9 +100,14 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if frame_waits::on() {
         all.push(frame_waits::module());
-    } else if sleep_direct::on() {
+    } else if sleep_direct::on() || sleep_direct::backoff().is_some() {
         // macOS port: the title's Sleep without Wine's yield (the counting module passes its own on).
         all.push(sleep_direct::module());
+    }
+    // macOS port: the title's SwitchToThread loops backed off as its Sleep(0) loops are.
+    #[cfg(windows)]
+    if sleep_direct::backoff().is_some() {
+        all.push(sleep_direct::backoff_module());
     }
     all
 }

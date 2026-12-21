@@ -142,6 +142,14 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # 100 windows, 0 5 of 93, audio 2 of 93; Rosetta with 1 0 of 114). Rosetta keeps 1.
   if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then d WINMAC_SLEEP_DIRECT audio; fi
   d WINMAC_SLEEP_DIRECT 1
+  # The title's Sleep(0) and SwitchToThread loops nap 100 us per call once a thread has called them back to back for
+  # 500 us (audio threads keep theirs). Each such call is only a yield, which returns at once when no other thread
+  # waits for the core: a thread waiting that way kept a core busy, and on a Mac without a fan that power comes out of
+  # the GPU's share as the chip warms. Applies to: Apple family 9, the base M3 and M4 only (the fanless MacBook Air's
+  # chips); not measured yet. 0 turns it off; a number from 50 to 100000 sets the spin before the naps in microseconds.
+  case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in
+    "Apple M3"|"Apple M4") d WINMAC_SPIN_BACKOFF 1 ;;
+  esac
   # Merge larger batches under backlog and reuse unchanged encoder bindings.
   d WINMAC_PACKET_WINDOW 1
   d WINMAC_BIND_REUSE 1
