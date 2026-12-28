@@ -538,6 +538,7 @@ static void fit_fps_hud(struct fps_hud_uniform *hud, float width, float height, 
     float minimum = 1.0f / hud->inv_target[2];
     hud->inv_target[0] = fmaxf(minimum, 0.5f * sx) / view_w;
     hud->inv_target[1] = fmaxf(minimum, 0.5f * sy) / view_h;
+    hud->rect[0] = 1.0f / hud->inv_target[0] - hud->rect[2] - 6.0f * hud->inv_target[2];
 }
 
 // macOS thermal pressure level (0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping;
