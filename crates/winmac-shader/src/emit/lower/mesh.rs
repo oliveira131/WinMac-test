@@ -763,7 +763,56 @@ fn set_mesh_counts(s: &mut Shader, mesh: Mesh, threads: u32) -> V {
     p
 }
 
+/// The outputs a mesh program's console block exported and that are still to
+/// be written: the lanes that export (`None`: all), and per output (per
+/// primitive or not, the element, the channel) the store's type and value.
+#[derive(Default)]
+pub(super) struct Gathered {
+    guard: Option<V>,
+    stores: std::collections::BTreeMap<(bool, usize, u8), (&'static str, V)>,
+}
+
 impl Lower<'_> {
+    /// Mesh: notes what an export gives, (element, channel, type, value)
+    /// each, for [`Lower::store_gathered`]. A channel given twice keeps the
+    /// later value.
+    pub(super) fn gather(&mut self, primitive: bool, guard: Option<V>, ready: Vec<(usize, u8, &'static str, V)>) {
+        if self.gathered.guard != guard {
+            self.store_gathered();
+            self.gathered.guard = guard;
+        }
+        for (id, col, suffix, x) in ready {
+            self.gathered.stores.insert((primitive, id, col), (suffix, x));
+        }
+    }
+
+    /// Mesh: writes the gathered outputs, a lane its own vertex or primitive
+    /// where the group has it, all behind one test. One element's channels
+    /// can come from several exports (16-bit rows are packed over the
+    /// console's parameters, [`super::packed_half`], and a linked pair's row
+    /// is one element, [`merge_rows`]). Metal's DXIL converter looks for the
+    /// channels of an element in the block of the first and crashes on one
+    /// that is not there.
+    pub(super) fn store_gathered(&mut self) {
+        let Gathered { guard, stores } = std::mem::take(&mut self.gathered);
+        for (primitive, name, opcode) in [(false, "storeVertexOutput", 171), (true, "storePrimitiveOutput", 172)] {
+            if !stores.keys().any(|k| k.0 == primitive) {
+                continue;
+            }
+            let thread = self.mesh_thread();
+            let inside = self.mesh_counts.map(|(v, p)| {
+                let inside = self.s.m.cmp(self.cur, pred::IULT, thread, if primitive { p } else { v });
+                guard.map_or(inside, |g| self.s.m.bin(self.cur, Bin::And, g, inside))
+            });
+            let at = self.begin_guarded(inside.or(guard));
+            for (&(_, id, col), &(suffix, x)) in stores.iter().filter(|(k, _)| k.0 == primitive) {
+                let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(col), x, thread];
+                self.s.op(self.cur, &format!("{name}{suffix}"), Attr::NoUnwind, self.s.t.void, opcode, &args);
+            }
+            self.end_guarded(at, &[]);
+        }
+    }
+
     /// Pixel: the discard that stands in for the clipper where the pair's
     /// clip distances are an ordinary element ([`soften_clip`]): first
     /// thing, a pixel with a negative distance is discarded.

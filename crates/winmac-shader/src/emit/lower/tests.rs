@@ -2458,3 +2458,179 @@ fn spd_image_uav_atomic_emits_globally_coherent_and_device_fences() {
         lowered.barrier_modes
     );
 }
+
+/// A one-wave mesh program of three vertices and one triangle that asks for
+/// them (`s_sendmsg` GS_ALLOC_REQ, so its counts are known) and exports the
+/// triangle, the position and what `exports` does (v4-v7: the position, all
+/// but v7 of the lane; v10-v13: two f16 values each).
+fn counted_mesh(
+    exports: &[u32],
+    rows: Vec<crate::native::VsOutput>,
+    outputs: Vec<super::SigElement>,
+    linked: Option<u8>,
+) -> Lowered {
+    let mut words = vec![
+        0xD765_0001u32, // v_mbcnt_lo_u32_b32 v1, -1, 0
+        0x0001_00C1,
+        0x3604_0281, // v_and_b32 v2, 1, v1
+        0x3606_0282, // v_and_b32 v3, 2, v1
+        0x7E04_0D02, // v_cvt_f32_u32 v2, v2
+        0x7E06_0D03, // v_cvt_f32_u32 v3, v3
+        0x1008_04F6, // v_mul_f32 v4, 4.0, v2
+        0x0608_08F3, // v_add_f32 v4, -1.0, v4
+        0x100A_06F4, // v_mul_f32 v5, 2.0, v3
+        0x060A_0AF3, // v_add_f32 v5, -1.0, v5
+        0x7E0C_02F0, // v_mov_b32 v6, 0.5
+        0x7E0E_02F2, // v_mov_b32 v7, 1.0
+        0x7E14_1502, // v_cvt_f16_f32 v10, v2
+        0x7E16_1503, // v_cvt_f16_f32 v11, v3
+        0x7E18_1504, // v_cvt_f16_f32 v12, v4
+        0x7E1A_1505, // v_cvt_f16_f32 v13, v5
+        0x7E12_02FF, // v_mov_b32 v9, triangle (0, 1, 2)
+        1 << 10 | 2 << 20,
+        0xBE94_0383, // s_mov_b32 s20, 3 (vertices)
+        0xBE95_0381, // s_mov_b32 s21, 1 (primitives)
+        0xBF00_8003, // s_cmp_eq_i32 s3, 0
+        0xBF84_0003, // s_cbranch_scc0 +3
+        0x8F16_8C15, // s_lshl_b32 s22, s21, 12
+        0x887C_1614, // s_or_b32 m0, s20, s22
+        0xBF90_0009, // s_sendmsg GS_ALLOC_REQ
+        0xF800_0941, // exp prim v9, off, off, off done
+        0x0000_0009,
+        0xF800_08CF, // exp pos0 v4, v5, v6, v7 done
+        0x0706_0504,
+    ];
+    words.extend_from_slice(exports);
+    words.push(S_ENDPGM);
+    let native = NativeProgram {
+        stage: HwStage::Ms,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Ms(crate::native::MeshIo {
+            outputs: rows,
+            clip_cntl: 0,
+            threads: 32,
+            max_vertices: 32,
+            max_primitives: 32,
+            topology: 2,
+            lds_bytes: 0,
+        }),
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let mut keep = super::KeptOutputs::new();
+    for e in outputs.iter().filter(|e| e.kind == 0) {
+        keep.insert((e.name.clone(), e.index), 0xF);
+    }
+    // As `emit::translate_linked` plans a pair whose pixel shader reads everything.
+    if let Some(m) = linked.filter(|&m| m != 0) {
+        super::plan_merge(&mut keep, &outputs, m == 2, m >= 3, m >= 4, m == 5, m >= 6, None, &[]);
+    }
+    let p = ir::build(&native.patched_code(), false, 16).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let parts = Parts {
+        native: &native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: vec![],
+        outputs,
+        prims: vec![],
+        mesh_stride: 32,
+        atomic_locks: false,
+        atomic_lock_rounds: false,
+        atomic_umax: false,
+        bias_as_gradients: false,
+        host_wave32: false,
+        narrow_waves: false,
+        halves_local: Default::default(),
+        mac: Default::default(),
+        view_marks: false,
+    };
+    super::lower_with(&parts, linked.map(|_| &keep), None).unwrap()
+}
+
+fn mesh_output(name: &str, kind: u8, index: u32, row: u32, col: u8, cols: u8, half: bool) -> super::SigElement {
+    super::SigElement { name: name.into(), index, kind, comp: 9, interp: 2, row: Some(row), col, cols, usage: 0, half }
+}
+
+/// 16-bit rows two values a dword, as [`packed_halves_fill_parameters_first_fit`]
+/// has them: rows 2 and 4 `xyz` in one parameter, row 5 `xyz` and row 4's `w` in the other.
+fn halved_mesh(linked: Option<u8>) -> Lowered {
+    let row = |row, param| crate::native::VsOutput { usage: crate::native::Usage::Generic, row, param, fp16: true, pack2: true };
+    counted_mesh(
+        &[
+            0xF800_020F, // exp param0 v10, v11, v12, v13
+            0x0D0C_0B0A,
+            0xF800_0217, // exp param1 v11, v12, v13, off
+            0x000D_0C0B,
+        ],
+        vec![row(2, 0), row(5, 1)],
+        vec![
+            mesh_output("SV_Position", 3, 0, 0, 0, 4, false),
+            mesh_output("TEXCOORD", 0, 0, 2, 0, 3, true),
+            mesh_output("TEXCOORD", 0, 1, 4, 0, 3, true),
+            mesh_output("TEXCOORD", 0, 2, 4, 3, 1, true),
+            mesh_output("TEXCOORD", 0, 3, 5, 0, 3, true),
+        ],
+        linked,
+    )
+}
+
+/// Two clip distance elements of three: pos1 carries the second's first, pos2 its other two.
+fn clipped_mesh() -> Lowered {
+    counted_mesh(
+        &[
+            0xF800_00DF, // exp pos1 v7, v7, v7, v7
+            0x0707_0707,
+            0xF800_00E3, // exp pos2 v7, v7, off, off
+            0x0000_0707,
+        ],
+        vec![],
+        vec![
+            mesh_output("SV_Position", 3, 0, 0, 0, 4, false),
+            mesh_output("SV_ClipDistance", 6, 0, 1, 0, 3, false),
+            mesh_output("SV_ClipDistance", 6, 1, 2, 0, 3, false),
+        ],
+        None,
+    )
+}
+
+/// Four clip distances in pos1 and again in a parameter, as the title's programs have them.
+fn twice_clipped_mesh() -> Lowered {
+    counted_mesh(
+        &[
+            0xF800_00DF, // exp pos1 v7, v6, v7, v6
+            0x0607_0607,
+            0xF800_020F, // exp param0 v7, v6, v7, v6
+            0x0607_0607,
+        ],
+        vec![crate::native::VsOutput { usage: crate::native::Usage::Generic, row: 1, param: 0, fp16: false, pack2: false }],
+        vec![mesh_output("SV_Position", 3, 0, 0, 0, 4, false), mesh_output("SV_ClipDistance", 6, 0, 1, 0, 4, false)],
+        None,
+    )
+}
+
+/// An output element's channels are written in one block, whichever exports give them: the DXIL converter for Metal
+/// (`libmetalirconverter`) looks for them there alone, and ends the process where one is missing (#870).
+#[test]
+fn an_outputs_channels_are_written_in_one_block() {
+    let mut wrong = Vec::new();
+    let mut made = vec![("clip".to_string(), clipped_mesh()), ("twice".to_string(), twice_clipped_mesh()), ("alone".to_string(), halved_mesh(None))];
+    made.extend((0..9).map(|m| (format!("merge{m}"), halved_mesh(Some(m)))));
+    for (name, l) in made {
+        let mut blocks = std::collections::BTreeMap::<_, std::collections::BTreeSet<usize>>::new();
+        for &(block, [element, channel]) in &l.vertex_stores {
+            assert!(element.is_some() && channel.is_some());
+            blocks.entry(element).or_default().insert(block);
+        }
+        if blocks.values().any(|b| b.len() != 1) {
+            wrong.push((name, l.vertex_stores.iter().map(|&(b, [e, c])| (b, e.unwrap(), c.unwrap())).collect::<Vec<_>>()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

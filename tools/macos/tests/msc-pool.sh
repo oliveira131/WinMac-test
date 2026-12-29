@@ -78,3 +78,57 @@ OBJC
 /usr/bin/clang -fobjc-arc -iquote tools/metal/bridge -framework Foundation -framework Metal \
     "$tmp/workers_test.m" -o "$tmp/workers_test"
 "$tmp/workers_test"
+
+# 5. A worker that crashes on a shader refuses it (0): converting it here would crash the title the same way.
+# One that was only killed says nothing about the shader (-1), and the next request gets a new worker.
+# One that crashes after its answer (L) says nothing about the next shader, which a new worker gets.
+cat > "$tmp/fake_worker.c" <<'C'
+#include <signal.h>
+#define main real_main
+#include "msc-worker.c"
+#undef main
+int main(void) {
+    int fd = MSC_SOCK_FD;
+    uint32_t ready = MSC_READY_MAGIC;
+    struct msc_req_hdr req;
+    char kind = 0;
+    (void)real_main;
+    signal(SIGSEGV, SIG_DFL);
+    if (write_all(fd, &ready, sizeof(ready)) != 1) return 1;
+    while (read_all(fd, &req, sizeof(req)) == 1 && read_all(fd, &kind, 1) == 1) {
+        if (kind == 'S' || kind == 'K') kill(getpid(), kind == 'S' ? SIGSEGV : SIGKILL);
+        send_err(fd, "answered");
+        if (kind == 'L') kill(getpid(), SIGSEGV);
+    }
+    return 1;
+}
+C
+/usr/bin/clang -iquote tools/metal/bridge "$tmp/fake_worker.c" -o "$tmp/winmac-msc-worker"
+sed '/^int main(void) {$/,$d' "$tmp/workers_test.m" > "$tmp/crash_test.m"
+cat >> "$tmp/crash_test.m" <<'OBJC'
+static int converted(const char *shader, char *err) {
+    NSMutableData *bytes = nil;
+    NSString *entry = nil, *json = nil;
+    err[0] = 0;
+    return msc_pool_convert((u64)(uintptr_t)shader, 1, 0, 0, 1009, 0, 0, &bytes, &entry, &json, err, 128);
+}
+int main(void) {
+    char err[128];
+    assert(converted("S", err) == 0 && strstr(err, "crashed"));
+    assert(converted("K", err) == -1);
+    assert(converted("S", err) == 0 && strstr(err, "crashed"));
+    for (int i = 0; i < 20; i++) {
+        assert(converted("L", err) == 0 && strstr(err, "answered"));
+        assert(converted("G", err) == 0 && strstr(err, "answered"));
+        assert(converted("S", err) == 0 && strstr(err, "crashed")); // on a used worker
+    }
+    assert(converted("G", err) == 0 && strstr(err, "answered"));
+    snprintf(msc_worker_bin, sizeof(msc_worker_bin), "/nonexistent");
+    assert(converted("S", err) == 0 && strstr(err, "did not start")); // and no new one to be had
+    assert(converted("G", err) == -1);
+    return 0;
+}
+OBJC
+/usr/bin/clang -fobjc-arc -iquote tools/metal/bridge -framework Foundation -framework Metal \
+    "$tmp/crash_test.m" -o "$tmp/crash_test"
+WINMAC_MSC_WORKERS=1 WINMAC_MSC_LIB="$tmp/fake_worker.c" "$tmp/crash_test"

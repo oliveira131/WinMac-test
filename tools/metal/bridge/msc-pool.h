@@ -279,7 +279,8 @@ static int msc_pool_ensure_init(void)
     return msc_pool_ready && !atomic_load_explicit(&msc_pool_stopping, memory_order_acquire);
 }
 
-static void msc_slot_close_reap(struct msc_worker_slot *s, int send_term)
+// Returns 1 when the worker had already died of a fault of its own.
+static int msc_slot_close_reap(struct msc_worker_slot *s, int send_term)
 {
     if (s->fd >= 0) {
         close(s->fd);
@@ -291,14 +292,18 @@ static void msc_slot_close_reap(struct msc_worker_slot *s, int send_term)
         int st = 0;
         for (int tries = 0; tries < 40; tries++) {
             pid_t r = waitpid(pid, &st, WNOHANG);
-            if (r == pid || (r < 0 && errno == ECHILD)) return;
+            if (r == pid && WIFSIGNALED(st)) {
+                int sig = WTERMSIG(st);
+                return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGTRAP || sig == SIGABRT;
+            }
+            if (r == pid || (r < 0 && errno == ECHILD)) return 0;
             usleep(5000);
         }
         if (send_term) {
             kill(pid, SIGTERM);
             for (int tries = 0; tries < 20; tries++) {
                 pid_t r = waitpid(pid, &st, WNOHANG);
-                if (r == pid || (r < 0 && errno == ECHILD)) return;
+                if (r == pid || (r < 0 && errno == ECHILD)) return 0;
                 usleep(5000);
             }
             kill(pid, SIGKILL);
@@ -307,6 +312,7 @@ static void msc_slot_close_reap(struct msc_worker_slot *s, int send_term)
             waitpid(pid, &st, WNOHANG);
         }
     }
+    return 0;
 }
 
 static int msc_slot_spawn(struct msc_worker_slot *s)
@@ -355,7 +361,7 @@ static int msc_slot_spawn(struct msc_worker_slot *s)
 }
 
 // Returns: 1 = converted ok (out_bytes/out_entry/out_json populated),
-//          0 = MSC cleanly refused shader (err populated),
+//          0 = MSC refused the shader or crashed on it (err populated),
 //         -1 = pool unavailable / transport error (caller falls back in-process).
 static int msc_pool_convert(u64 dxil, u64 len, int mode, int dual, int family,
                             int yield_on, uint64_t compat_flags,
@@ -377,7 +383,16 @@ static int msc_pool_convert(u64 dxil, u64 len, int mode, int dual, int family,
 
     int res = -1;
     NSMutableData *lib_data = nil;
-    if (slot.fd < 0 && !msc_slot_spawn(&slot)) {
+    // A used worker may also have died cleaning up after the shader before: only a new one says that it was this one.
+    BOOL used, crashed = NO;
+again:
+    used = slot.fd >= 0;
+    if (!used && !msc_slot_spawn(&slot)) {
+        // No new worker to ask: it may have been this shader, so it is not tried in this process.
+        if (crashed) {
+            snprintf(err, errlen, "the converter crashed and did not start again");
+            res = 0;
+        }
         goto release_slot;
     }
 
@@ -393,13 +408,24 @@ static int msc_pool_convert(u64 dxil, u64 len, int mode, int dual, int family,
     };
     if (msc_io_write_all(slot.fd, &req, sizeof(req)) != 1
         || msc_io_write_all(slot.fd, (const void *)(uintptr_t)dxil, (size_t)len) != 1) {
-        msc_slot_close_reap(&slot, 1);
+        if (msc_slot_close_reap(&slot, 1) && used) {
+            crashed = YES;
+            goto again;
+        }
         goto release_slot;
     }
 
     struct msc_resp_hdr resp;
     if (msc_io_read_all(slot.fd, &resp, sizeof(resp)) != 1 || resp.magic != MSC_RESP_MAGIC) {
-        msc_slot_close_reap(&slot, 1);
+        // The converter died on this shader. In this process it would take the title down with it.
+        if (msc_slot_close_reap(&slot, 1)) {
+            if (used) {
+                crashed = YES;
+                goto again;
+            }
+            snprintf(err, errlen, "the converter crashed on it");
+            res = 0;
+        }
         goto release_slot;
     }
 

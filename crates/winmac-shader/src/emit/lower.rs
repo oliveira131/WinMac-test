@@ -218,6 +218,9 @@ pub(crate) struct Lowered {
     /// mask of the dwords each reads.
     #[cfg(test)]
     pub raw_load_args: Vec<(Option<u32>, Option<u32>)>,
+    /// The written vertex output stores: block, element and channel.
+    #[cfg(test)]
+    pub vertex_stores: Vec<(usize, [Option<i64>; 2])>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -581,6 +584,9 @@ struct Lower<'a> {
     mesh_plan: Option<super::meshexact::Plan>,
     /// Clamped runtime `(vertices, primitives)` passed to `setMeshOutputCounts`.
     mesh_counts: Option<(V, V)>,
+    /// Mesh: the outputs the console block's exports gave so far
+    /// ([`Lower::store_gathered`]).
+    gathered: mesh::Gathered,
 }
 
 /// The 16/64-bit round mode (MODE bits 3:2: 0 nearest even, 3 toward zero)
@@ -1202,6 +1208,7 @@ impl<'a> Lower<'a> {
             mode16: Some(0),
             mesh_plan: None,
             mesh_counts: None,
+            gathered: Default::default(),
         }
     }
 
@@ -1965,6 +1972,7 @@ impl<'a> Lower<'a> {
             if self.split_barriers.contains(&(b, p.blocks[b].insts.len())) {
                 self.tgsm_barrier(self.cur);
             }
+            self.store_gathered();
             if self.mesh_plan.is_some_and(|pl| pl.block == b) {
                 self.mesh_counts_at().map_err(|w| unsupported(0, w))?;
             }
@@ -2120,6 +2128,12 @@ impl<'a> Lower<'a> {
             guarded_half_decodes: self.s.m.guarded_call_count("dx.op.legacyF16ToF32"),
             #[cfg(test)]
             raw_load_args,
+            #[cfg(test)]
+            vertex_stores: {
+                let (m, name) = (&self.s.m, "dx.op.storeVertexOutput.f32");
+                let at = m.int_call_args(name, 1).into_iter().zip(m.int_call_args(name, 3)).map(|(e, c)| [e, c]);
+                m.written_call_blocks(name).into_iter().zip(at).collect()
+            },
             dxil: {
                 if let Some(keep) = self.keep {
                     mesh::renumber_rows(&mut self.s.inputs, keep);
@@ -11126,30 +11140,6 @@ impl<'a> Lower<'a> {
         {
             return Err("a 16-bit output the stage data does not mark");
         }
-        // A mesh lane writes its own vertex or primitive, where it exports.
-        let guard = if mesh
-            && let Some((v_cnt, p_cnt)) = self.mesh_counts
-        {
-            let flat = self.mesh_thread();
-            let limit = if primitive { p_cnt } else { v_cnt };
-            let in_bounds = self.s.m.cmp(self.cur, pred::IULT, flat, limit);
-            Some(match guard {
-                Some(g) => self.s.m.bin(self.cur, Bin::And, g, in_bounds),
-                None => in_bounds,
-            })
-        } else {
-            guard
-        };
-        let at = if mesh {
-            self.begin_guarded(guard)
-        } else {
-            None
-        };
-        let (name, opcode) = match (mesh, primitive) {
-            (false, _) => ("storeOutput", 5),
-            (true, false) => ("storeVertexOutput", 171),
-            (true, true) => ("storePrimitiveOutput", 172),
-        };
         // Every value first, then the stores, an element's channels side by
         // side. Metal's DXIL converter (behind D3DMetal) makes one vector
         // write of an element's channel stores, where the first of them is:
@@ -11185,7 +11175,10 @@ impl<'a> Lower<'a> {
             };
             ready.push((id, col, suffix, x));
         }
-        let thread = (mesh && !ready.is_empty()).then(|| self.mesh_thread());
+        if mesh {
+            self.gather(primitive, guard, ready);
+            return Ok(());
+        }
         // Stable: two stores of one channel keep their order.
         ready.sort_by_key(|&(id, col, ..)| (id, col));
         if self.s.pixel && e.target == Target::Color(0)
@@ -11209,24 +11202,22 @@ impl<'a> Lower<'a> {
             }
         }
         for (id, col, suffix, x) in ready {
-            let mut args = vec![
+            let args = [
                 self.s.m.i32(id as u32),
                 self.s.m.i32(0),
                 self.s.m.i8(col),
                 x,
             ];
-            args.extend(thread);
             let void = self.s.t.void;
             self.s.op(
                 self.cur,
-                &format!("{name}{suffix}"),
+                &format!("storeOutput{suffix}"),
                 Attr::NoUnwind,
                 void,
-                opcode,
+                5,
                 &args,
             );
         }
-        self.end_guarded(at, &[]);
         Ok(())
     }
 
