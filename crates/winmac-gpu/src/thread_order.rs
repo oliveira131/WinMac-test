@@ -23,9 +23,8 @@
 //! WinMac's streaming and pipeline workers move down with them. The process stays above normal
 //! (`WINMAC_PROCESS_PRIORITY`), so none of these falls behind other programs' ordinary threads.
 //!
-//! Measured with `metal::frame_cost::a_busy_frame_takes`, not in the title: on a MacBook Air M5 a frame took 73.4 ms
-//! instead of 80.9 (11 rounds of 22 frames each, taking turns). `TIME_CRITICAL` left as asked made no clear difference
-//! there (72.6), nor did submit and completion one step up (`ABOVE_NORMAL`).
+//! Tried with `metal::frame_cost::a_busy_frame_takes` on a MacBook Air M5 (Apple family 10), not in the title. `TIME_CRITICAL`
+//! left as asked made no clear difference there, nor did submit and completion one step up (`ABOVE_NORMAL`).
 
 use std::sync::OnceLock;
 

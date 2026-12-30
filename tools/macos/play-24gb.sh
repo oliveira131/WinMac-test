@@ -1,7 +1,6 @@
 #!/bin/sh
 # Starts the title on a 24 GB Mac with the settings the published 24 GB numbers
-# were measured with (prison cell, Mac mini M5 Pro 24 GB, Series X profile:
-# 163-164 ms a frame, ~6.1 fps). Everything play-main-mac.sh sets, plus the
+# were measured with (Mac mini M5 Pro 24 GB, Series X profile). Everything play-main-mac.sh sets, plus the
 # memory and output settings below. Any switch you set yourself wins.
 #
 #   tools/macos/play-24gb.sh <title executable>          start the title

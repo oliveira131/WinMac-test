@@ -131,13 +131,13 @@ struct Catalogue {
 
 /// The tabs of the Settings page. Together they hold every option of the launcher but those of Controls.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case picture = "Picture", world = "World", effects = "Effects", speed = "Speed and memory", game = "While you play"
+    case picture = "Picture", world = "World", effects = "Effects", speed = "Speed and memory", game = "Game"
     var id: String { rawValue }
 
     private static let pictureKeys = ["WINMAC_OUTPUT", "WINMAC_UPSCALER_MODE", "WINMAC_FIDELITYFX_METALFX", "RAYS", "WINMAC_COMPUTE_PACK",
                                   "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_CONSOLE",
                                   "WINMAC_HDR", "WINMAC_HDR_SCENE_WHITE", "WINMAC_HDR_SHADOWS", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
-    private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE", "WINMAC_APP", "WINMAC_METAL_QUIT_KEY"]
+    private static let gameKeys = ["WINMAC_SKIP_INTRO", "WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE", "WINMAC_APP", "WINMAC_METAL_QUIT_KEY"]
     private static let speedKeys = ["WINMAC_WINE_RUNTIME", "WINMAC_SET", "WINMAC_PREWARM"]
 
     var options: [Option] {

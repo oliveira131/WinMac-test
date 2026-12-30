@@ -698,6 +698,13 @@ pub fn run(
     });
     println!("console        {}", winmac_hle::console::current().name());
     if winmac_gpu::pro_look::on() {
+        crate::title_render::pro_targets(
+            image.base(),
+            image.info().size_of_image as usize,
+            series_s,
+            output_size,
+            over_ultrawide || ultrawide_env,
+        )?;
         println!(
             "pro look       on: the title's picture settings turned up (WINMAC_PRO_LOOK=1), {}{}",
             if winmac_gpu::pro_look::rays() { "those of its rays too" } else { "but for those of its rays, which this run doesn't trace" },
@@ -762,6 +769,8 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    // SAFETY: the title's imports are bound and its threads have not started.
+    unsafe { crate::skip_intro::install(&image) };
     // SAFETY: bound, before any title thread starts. The vehicle observer
     // checks the code locations and the call before installing.
     unsafe { vehicle_notch::install(&image) };
@@ -1008,12 +1017,29 @@ pub fn run(
     Ok(code)
 }
 
+/// The line for a package folder without its startup archive: the title then stops in its start-up with a bare
+/// breakpoint that names nothing. A folder without the manifest is a test program's: no line.
+#[cfg(windows)]
+fn missing_archive(path: &Path) -> Option<String> {
+    let folder = path.parent()?;
+    folder.join("MicrosoftGame.Config").is_file().then(|| {
+        format!(
+            "warning: startup archive {} is missing: the title will stop during its start-up. The archives must sit in the folder of the executable, {}.",
+            path.display(),
+            folder.display()
+        )
+    })
+}
+
 #[cfg(windows)]
 fn check_startup_archive(path: &Path) -> Result<()> {
     use std::io::Read;
 
-    // Another title has no such archive: nothing to check.
+    // Another title has no such archive: a note where the folder is a title's package, else nothing to check.
     if !path.exists() && nested_package(path).is_none() {
+        if let Some(note) = missing_archive(path) {
+            println!("{note}");
+        }
         return Ok(());
     }
     // Some copies keep each package in a folder of its own name
@@ -1403,6 +1429,17 @@ mod tests {
         let nested = dir.join("appdata0").join("appdata0.rpf");
         std::fs::write(&nested, b"9FPR").unwrap();
         assert_eq!(super::nested_package(&flat), Some(nested));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_package_without_its_startup_archive_is_noted() {
+        let dir = std::env::temp_dir().join(format!("winmac-noarchive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("appdata0.rpf");
+        assert_eq!(super::missing_archive(&archive), None);
+        std::fs::write(dir.join("MicrosoftGame.Config"), b"<Game/>").unwrap();
+        assert!(super::missing_archive(&archive).unwrap().contains("appdata0.rpf is missing"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

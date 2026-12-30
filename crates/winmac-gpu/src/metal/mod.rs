@@ -7,6 +7,8 @@
 //! zero-copy via `MTLResidencySet` / shared `MTLHeap`s, and command lists
 //! stream directly into Metal command buffers and `CAMetalLayer`.
 
+// `WINMAC_MTL4_ALIAS_BEFORE`: alias barriers before two programs only.
+mod alias_before;
 pub(crate) mod bridge;
 #[cfg(windows)]
 pub(crate) mod direct;

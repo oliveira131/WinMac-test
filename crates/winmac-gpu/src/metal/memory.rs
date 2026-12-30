@@ -2831,8 +2831,7 @@ pub(crate) fn unmap_batch() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         // Adaptive sizing (`crate::frame_budget`) gives the render targets back at every size change, a
-        // thousand views at once: joined there unless the switch says 0 (810 -> 270 ms a change on M5 Pro,
-        // with the overlap index).
+        // thousand views at once: joined there unless the switch says 0.
         let on = match std::env::var_os("WINMAC_METAL_UNMAP_BATCH") {
             None => crate::frame_budget::adaptive(),
             set => crate::switch::value_is_on(set.as_deref()),

@@ -1,0 +1,164 @@
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -255,7 +255,7 @@ namespace DiskCache {
+   // The current version of the diskcache.
+   // This must be changed any time codegen changes occur!
+   // Be aware of the impact of changing this frequently!
+-  static constexpr uint16_t FormatVersion = 4401;
++  static constexpr uint16_t FormatVersion = 4402;
+ 
+   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
+ 
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -1420,8 +1420,13 @@ bool Decoder::CheckIfCacheable(FEXCore::Core::InternalThreadState& Thread, const
+ void Decoder::DetectDataMasks(uint64_t OpAddress, DecodedBlocks& Block) {
+   FEXCore::X86Tables::DecodedOperand* LiteralToPatch = nullptr;
+ 
++  // A patchable immediate or displacement costs up to four instructions and a register where the plain one is often part of
++  // the instruction that uses it. The code of a fixed image only moves with its base: branches, RIP-relative
++  // displacements and 64-bit immediates (absolute addresses) still have to be patchable, the rest is hashed as it is.
++  constexpr bool PatchableImmediates = false;
++
+   // cmp *, imm8 - seen varying in mono jitted code
+-  {
++  if (PatchableImmediates) {
+     FEXCore::X86Tables::ModRMDecoded ModRM;
+     ModRM.Hex = DecodeInst->ModRM;
+     if ((DecodeInst->OPRaw == 0x80 || DecodeInst->OPRaw == 0x83) && ModRM.reg == 7 && LastFieldReadSize == 1) {
+@@ -1448,7 +1453,7 @@ void Decoder::DetectDataMasks(uint64_t OpAddress, DecodedBlocks& Block) {
+   DataMaskType Type = DataMaskType::NONE;
+ 
+   // imm32 or imm64 at the end type instructions
+-  if (DecodeInst->TableInfo->Flags & X86Tables::InstFlags::FLAGS_LITERAL_PATCHABLE) {
++  if ((PatchableImmediates || LastFieldReadSize == 8) && DecodeInst->TableInfo->Flags & X86Tables::InstFlags::FLAGS_LITERAL_PATCHABLE) {
+     for (auto& Src : DecodeInst->Src) {
+       if (Src.IsLiteral()) {
+         LiteralToPatch = &Src;
+@@ -1501,14 +1506,14 @@ void Decoder::DetectDataMasks(uint64_t OpAddress, DecodedBlocks& Block) {
+           Type = DataMaskType::DISP;
+           OpToPatch->Data.RIPLiteral.PatchableDisp = true;
+           OpToPatch->Data.RIPLiteral.DispOffset = LastFieldReadOffset;
+-        } else if (OpToPatch->IsGPRIndirect()) {
++        } else if (PatchableImmediates && OpToPatch->IsGPRIndirect()) {
+           // filter out disp8
+           if (!(ModRM.mod == 1)) {
+             Type = DataMaskType::DISP;
+             OpToPatch->Data.GPRIndirect.PatchableDisp = true;
+             OpToPatch->Data.GPRIndirect.DispOffset = LastFieldReadOffset;
+           }
+-        } else if (OpToPatch->IsSIB()) {
++        } else if (PatchableImmediates && OpToPatch->IsSIB()) {
+           FEXCore::X86Tables::SIBDecoded SIB;
+           SIB.Hex = DecodeInst->SIB;
+           // two disp32 cases here
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4772,6 +4772,7 @@ void OpDispatchBuilder::ResetWorkingList() {
+   CurrentCodeBlock = nullptr;
+   RegCache.Written = 0;
+   RegCache.Cached = 0;
++  memset(RegCache.InContext, 0, sizeof(RegCache.InContext));
+ }
+ 
+ void OpDispatchBuilder::UnhandledOp(OpcodeArgs) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1223,6 +1223,10 @@ public:
+     const auto GPRSize = GetGPROpSize();
+     const auto VectorSize = GetGuestVectorLength();
+ 
++    if (!SRAOnly) {
++      DropStoresOfHeldValues();
++    }
++
+     // Write backwards. This is a heuristic to improve coalescing, since we
+     // often copy from (low) fixed GPRs to (high) PF/AF for celebrity
+     // instructions like "add rax, 1". This hack will go away with clauses.
+@@ -1296,6 +1300,9 @@ public:
+     RegCache.Written &= ~Mask;
+     RegCache.Cached &= ~Mask;
+     RegCache.Partial &= ~Mask;
++    if (!SRAOnly && !MMXOnly) {
++      memset(RegCache.InContext, 0, sizeof(RegCache.InContext));
++    }
+   }
+ 
+   // Flush dirty non-SRA cached state (AVX high 128-bit lanes, DF, MMX) to
+@@ -1308,10 +1315,12 @@ public:
+     constexpr uint64_t AVXHighMask = ((1ull << (AVXHigh15Index - AVXHigh0Index + 1)) - 1) << AVXHigh0Index;
+     constexpr uint64_t NonSRAMask = MMXMask | DFMask | AVXHighMask;
+ 
++    DropStoresOfHeldValues();
+     uint64_t Bits = RegCache.Written & NonSRAMask;
+     if (Bits == 0) {
+       return;
+     }
++    const uint64_t StoredHigh = Bits & AVXHighMask;
+ 
+     while (Bits != 0) {
+       uint32_t Index = 63 - std::countl_zero(Bits);
+@@ -1348,6 +1357,22 @@ public:
+     }
+ 
+     RegCache.Written &= ~NonSRAMask;
++    for (uint64_t Left = StoredHigh; Left != 0; Left &= Left - 1) {
++      const auto Index = std::countr_zero(Left);
++      RegCache.InContext[Index] = RegCache.Value[Index];
++    }
++  }
++
++  // An AVX high lane whose CPUState slot already holds its value needs no store (most often a zero written again by the next
++  // 128-bit instruction).
++  void DropStoresOfHeldValues() {
++    constexpr uint64_t AVXHighMask = ((1ull << (AVXHigh15Index - AVXHigh0Index + 1)) - 1) << AVXHigh0Index;
++    for (uint64_t Left = RegCache.Written & RegCache.Cached & AVXHighMask; Left != 0; Left &= Left - 1) {
++      const auto Index = std::countr_zero(Left);
++      if (RegCache.InContext[Index] && RegCache.InContext[Index] == RegCache.Value[Index]) {
++        RegCache.Written &= ~(1ull << Index);
++      }
++    }
+   }
+ 
+   IR::OpSize GetGPROpSize() const {
+@@ -2102,6 +2127,10 @@ private:
+ 
+     Ref Value[64];
+ 
++    // For the AVX high lanes: the value CPUState itself holds, null when unknown. Only valid while the register is Cached,
++    // which every write around the cache clears. Storing that same value again is left out.
++    Ref InContext[64];
++
+     // Keep track of where each register was last written to within the current block,
+     // for use in peephole optimizations. LastDefIndex is a parallel structure,
+     // which tracks the index of each Op in LastDef.
+@@ -2120,6 +2149,7 @@ private:
+     RegCache.Cached &= ~Bit;
+     RegCache.Written &= ~Bit;
+     RegCache.LastDef[Index] = nullptr;
++    RegCache.InContext[Index] = nullptr;
+   }
+ 
+   Ref LoadRegCache(uint64_t Offset, uint8_t Index, RegClass Class, IR::OpSize Size) {
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -56,9 +56,13 @@ BeginSimulation:
+ .global ExitFunctionEC
+ ExitFunctionEC:
+   // Clear any the AFP NEP and AH bits in FPCR as native code won't expect their behaviour.
++  // Writing FPCR is slow, and without AFP the bits are never set.
+   mrs x17, fpcr
+-  and x17, x17, #~6 // NEP + AH
++  tst x17, #6 // NEP + AH
++  b.eq 1f
++  and x17, x17, #~6
+   msr fpcr, x17
++1:
+   ldr x17, [x18, #0x1788] // TEB->ChpeV2CpuAreaInfo
+   strb wzr, [x17, #0x0] // ChpeV2CpuAreaInfo->InSimulation
+   ldr x17, [x17, #0x20] // ChpeV2CpuAreaInfo->SuspendDoorbell

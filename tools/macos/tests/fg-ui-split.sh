@@ -9,6 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/fg_ui_split_test.m" <<'OBJC'
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,10 +41,15 @@ enum {
     K_DRAIN = 42,
     K_RESOLVE = 43,
     K_CLEAR_RECT = 44,
+    K_DRAW_INDEXED = 45,
+    K_PASS = 46,
 };
 
 static id g_objs[8];
 #define OBJ(h) ((h) < 8 ? g_objs[(h)] : nil)
+// The bridge has these before it includes the header.
+static int fg_scene_enabled, fg_ui_split_enabled;
+static char fg_ui_blend_key, fg_composite_tag;
 
 #include "fg-ui-split.h"
 

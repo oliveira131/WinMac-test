@@ -2,13 +2,13 @@
 # Regression check for tools/metal/bridge/release-batch.h (WINMAC_METAL_RELEASE_BATCH=1):
 # verifies that batched handle release frees pooled texture/buffer views (WINMAC_METAL_VIEW_POOL=1)
 # so their parent MTLTexture/MTLBuffer and owning MTLHeap are not leaked, and invokes the same
-# per-handle cleanup hooks as release_handle() (pass_reuse_release, direct_released, ps_take).
+# per-handle cleanup hooks as release_handle() (pass_reuse_release, direct_released, ps_take, alias_forget).
 set -eu
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 bridge="$root/tools/metal/bridge"
 
 # Static check (runs anywhere, including Linux CI): release-batch.h must call every cleanup hook release_handle() calls.
-for hook in view_pool_release ps_take pass_reuse_release release_kind direct_released; do
+for hook in view_pool_release ps_take pass_reuse_release release_kind direct_released alias_forget; do
     grep -q "$hook" "$bridge/release-batch.h" || { echo "release-batch: missing $hook in release-batch.h" >&2; exit 1; }
 done
 echo "release-batch: static hook check passed"
@@ -51,9 +51,10 @@ static u64 now_ns(void) { return 2000000000ull; }
 static void pace_note(int *p, u64 dt) { (void)p; (void)dt; }
 static int res_queue_on(void) { return 0; }
 
-static int n_conc, n_ps, n_shadow, n_pass_reuse, n_direct, n_prune, n_unres;
+static int n_conc, n_ps, n_alias, n_shadow, n_pass_reuse, n_direct, n_prune, n_unres;
 static void conc_drop(u64 h) { (void)h; n_conc++; }
 static u64 ps_take(u64 h) { (void)h; n_ps++; return 0; }
+static void alias_forget(u64 h) { (void)h; n_alias++; }
 static void shadowRelease(u64 h) { (void)h; n_shadow++; }
 static void pass_reuse_release(u64 h) { (void)h; n_pass_reuse++; }
 static void direct_released(id obj) { (void)obj; n_direct++; }
@@ -135,7 +136,7 @@ int main(void)
         CHECK(atomic_load(&tex_heap_free_gen) == gen_before + 1);
         CHECK(atomic_load(&mem_tex) == 0);
         CHECK(n_prune == 1);
-        CHECK(n_conc == 1 && n_ps == 1 && n_shadow == 1 && n_pass_reuse == 1 && n_direct == 1 && n_unres == 1);
+        CHECK(n_conc == 1 && n_ps == 1 && n_alias == 1 && n_shadow == 1 && n_pass_reuse == 1 && n_direct == 1 && n_unres == 1);
         puts("release-batch: Metal view-pool and hook checks passed");
     }
     return 0;

@@ -184,6 +184,20 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(benchmark.folder_name("日本"), "run")
         self.assertLessEqual(len(benchmark.folder_name("x" * 200)), 48)
 
+    def test_the_log_names_only_what_changes_the_run(self):
+        """Players share logs: nothing else of the environment may be in one."""
+        kept = {"RAYS": "1", "WINMAC_OUTPUT": "1920x1080", "WINEMSYNC": "1", "MTL_HUD_ENABLED": "1"}
+        private = {"USER_EMAIL": "someone@example.com", "SERVICE_AUTH": "private-1", "SSH_AUTH_SOCK": "private-2",
+                   "WINE_SIGNING_IDENTITY": "Developer: Some One", "WINMAC_TEST_TOKEN": "private-3"}
+        text = benchmark.environment_header({**kept, **private}, {}, {"id": "a", "version": 1}, "run", "")
+        for key, value in kept.items():
+            self.assertIn(f"\n{key}={value}\n", text)
+        for value in private.values():
+            self.assertNotIn(value, text)
+        for key in ("USER_EMAIL", "SERVICE_AUTH", "SSH_AUTH_SOCK", "WINE_SIGNING_IDENTITY"):
+            self.assertNotIn(key, text)
+        self.assertIn("WINMAC_TEST_TOKEN=<redacted>", text)
+
 
 if __name__ == "__main__":
     unittest.main()

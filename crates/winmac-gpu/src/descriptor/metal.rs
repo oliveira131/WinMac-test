@@ -194,8 +194,6 @@ struct ResolvedCachedView {
 /// from one pins its wrap, names its range and notes its use as a making does. Not kept: views cut short, typed
 /// views of shadows (their slots count their shadows), and any with a texture. Kept per thread: the recording
 /// threads write the same hot records, and a shared cache's lock on them cost as much as the making it saved.
-/// Measured (16 GB M5, city): ~29,000 slots a frame written from kept entries, heap mirroring's thread time
-/// 5-15 % lower, standing still 12.2 / 20.3 fps against 12.2 / 19.5 off, no GPU errors.
 fn buffer_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -4192,12 +4190,11 @@ fn shadow_typed_view(
 ///
 /// mac: `1` reads each shadow with a `ReadProcessMemory` call of its own (a system call through Wine and Rosetta);
 /// the shadows leave only with their wrap, and the title submits 7 to 18 times a frame. In scenes with many shadows
-/// (10-15k) the refresh took 65 of an 85 ms frame on the title's render thread. `WINMAC_METAL_SHADOW_REFRESH=spans`
+/// (10-15k) the refresh took most of the frame on the title's render thread. `WINMAC_METAL_SHADOW_REFRESH=spans`
 /// copies the same, every
 /// shadow before every submission, with one call for each run of shadows lying within [`SPAN_GAP`] bytes of one
 /// another ([`plan_spans`]; a run whose read fails is read shadow by shadow), and writes a shadow's buffer only where
-/// its bytes changed. Measured in the same scenes: 10.9k shadows in 1.9k
-/// runs, the frame GPU-bound again (47 ms, against 85 with `1`). (A refresh of only the shadows that changed lately was
+/// its bytes changed: in the same scenes the frame is GPU-bound again. (A refresh of only the shadows that changed lately was
 /// tried and dropped: nearly every shadow changes within seconds, and the few left out showed stale bytes, textures
 /// flashing.)
 ///

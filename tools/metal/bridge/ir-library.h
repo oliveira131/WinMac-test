@@ -1,8 +1,8 @@
 // A converted shader library out of its file in the IR cache.
 //
 // Metal keeps the data a library is made of for as long as the library lives, and the cache of them (ir_cache) lives as
-// long as the game: 4,000 of them took 210 MiB of memory. WINMAC_LEAN_SHADERS=1 (or `libraries`, this half alone) hands
-// Metal the file itself, mapped, in place of a copy: 8 MiB for the same 4,000 (measured on an M5 Pro, Apple family 10,
+// long as the game: thousands of them. WINMAC_LEAN_SHADERS=1 (or `libraries`, this half alone) hands
+// Metal the file itself, mapped, in place of a copy (tried on an M5 Pro, Apple family 10,
 // outside the game). macOS can drop such pages and read them again, so they do not count as the game's memory. A file of
 // this cache is written under another name and renamed, never changed in place; one that is replaced or deleted
 // meanwhile stays whole for the map.

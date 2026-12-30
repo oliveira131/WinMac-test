@@ -347,6 +347,11 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
     export FEX_DISKCACHE="${FEX_DISKCACHE:-1}"
     export FEX_DISABLEL2CACHE="${FEX_DISABLEL2CACHE:-1}"
     export FEX_DISKCACHEMAXFILESIZE="${FEX_DISKCACHEMAXFILESIZE:-4294967296}"
+    # Without AFP the translator does not write FPCR each time the title calls Windows or WinMac code.
+    # Apple family 9 (M3 and M4): measured on an M4 only.
+    case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in
+        "Apple M3"*|"Apple M4"*) export FEX_HOSTFEATURES="${FEX_HOSTFEATURES-disableafp}" ;;
+    esac
 else
     export WINEPREFIX="${WINEPREFIX:-$ROOT/target/wineprefix-play}"
 fi

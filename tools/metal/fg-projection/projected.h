@@ -10,7 +10,8 @@
 #include "../bridge/fg-settle-source.h" // there, as every header of that folder is tracked for a rebuild
 
 // Any size the launcher can ask for: 1280x720 to 3840x2160, drawn from 43% of it on a side, in nearly its shape (sides
-// are rounded to 16 pixels). The kernels take the sizes as numbers. The probe checks one of each kind.
+// are rounded to 16 pixels, which on a small 16:10 picture is more than 3 %). The kernels take the sizes as numbers.
+// The probe checks one of each kind.
 static BOOL fg_project_size(NSUInteger w, NSUInteger h, NSUInteger outW, NSUInteger outH)
 {
     // 10-bit motionRank leaves 22 bits for the source pixel index (up to 4,194,304 px).
@@ -18,7 +19,7 @@ static BOOL fg_project_size(NSUInteger w, NSUInteger h, NSUInteger outW, NSUInte
     if (outW < 1280 || outH < 720 || outW > 3840 || outH > 2160 || w > outW || h > outH) return NO;
     if (w * 100 < outW * 43 || h * 100 < outH * 43) return NO;
     double shape = (double)(w * outH) / (double)(h * outW);
-    return shape > 0.97 && shape < 1.03;
+    return (shape > 0.97 && shape < 1.03) || fabs((double)h - (double)w * outH / outW) <= 16;
 }
 
 typedef struct {

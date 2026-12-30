@@ -6,6 +6,7 @@
 //! packed records are emitted ahead of raw containers regardless of offset.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -24,6 +25,20 @@ const MAX_DXBC_PARTS: usize = 256;
 // size in an SGD5 record or the rest of a raw DXBC header.
 const BEFORE: usize = 6;
 const AFTER: usize = 31;
+
+/// The files at or below `root`. Links count as what they point to: a game
+/// folder may hold links to the files. A file reached twice is given once.
+pub fn files(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> + use<> {
+    let mut seen = HashSet::new();
+    walkdir::WalkDir::new(root)
+        .follow_links(true)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter(move |entry| {
+            std::fs::canonicalize(entry.path()).map_or(true, |real| seen.insert(real))
+        })
+}
 
 fn reserve(buf: &mut Vec<u8>, size: usize) -> io::Result<()> {
     buf.try_reserve_exact(size)
@@ -287,6 +302,34 @@ mod tests {
         let got = scan_all(&mut Cursor::new(data), data.len());
         assert_eq!(got, expected);
         got
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_files_are_found() -> io::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "winmac-discovery-links-{}-{nonce}",
+            std::process::id()
+        ));
+        let (real, game) = (dir.join("real"), dir.join("game"));
+        std::fs::create_dir_all(&real)?;
+        std::fs::create_dir_all(&game)?;
+        std::fs::write(real.join("pack"), b"SGD5")?;
+        let link = game.join("pack");
+        std::os::unix::fs::symlink(real.join("pack"), &link)?;
+        // Named itself, as the preparation does, and inside the folder.
+        let found = [&link, &game].map(|root| {
+            files(root)
+                .map(|e| (e.path().to_owned(), e.metadata().unwrap().len()))
+                .collect::<Vec<_>>()
+        });
+        // The file and the link to it are one file.
+        let once = files(&dir).count();
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(once, 1);
+        assert_eq!(found, [vec![(link.clone(), 4)], vec![(link, 4)]]);
+        Ok(())
     }
 
     #[test]

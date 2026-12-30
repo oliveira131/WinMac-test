@@ -973,8 +973,8 @@ fn unseen(d: &[u32; 16]) -> bool {
 /// order (`Err`: [`TOP_REFITS`]' reason).
 ///
 /// Measured on a day drive's own lists (131 frames, 2,257 and 1,039 instances; Apple family 10, 629,000 rays from around the
-/// camera): refits hit what fresh builds do, for 0.08 against 0.52 ms and 0.06 against 0.48; the rays are 5 to 10 % slower
-/// after ten refits of the larger, 25 % after 20, and not slower in the smaller.
+/// camera): refits hit what fresh builds do and take less time; the rays get slower with the number of refits in a row in the
+/// larger list, clearly so after 20, and not in the smaller.
 fn lay_out(then: Option<(&Places, u32)>, instances: &[[u32; 16]], room: usize) -> (Places, Result<u32, usize>) {
     let seen = |d: &[u32; 16]| (u64::from(d[14]) | u64::from(d[15]) << 32, [d[3], d[7], d[11]].map(f32::from_bits), if unseen(d) { NONE } else { 0 });
     let mut list: Vec<Placed3> = instances.iter().map(seen).collect();

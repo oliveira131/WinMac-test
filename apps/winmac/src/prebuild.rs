@@ -101,12 +101,8 @@ pub fn run(paths: &[PathBuf], threads: usize, recent: bool) -> Result<()> {
     // The files that hold shaders (or the pack itself).
     let files: Vec<(PathBuf, Vec<u8>)> = paths
         .iter()
-        .flat_map(|root| {
-            walkdir::WalkDir::new(root)
-                .into_iter()
-                .filter_map(Result::ok)
-        })
-        .filter(|e| e.file_type().is_file() && e.metadata().is_ok_and(|m| m.len() <= MAX_FILE))
+        .flat_map(|root| crate::discovery::files(root))
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() <= MAX_FILE))
         .filter(|e| crate::discovery::has_shader_or_pack(e.path()).unwrap_or(false))
         .filter_map(|e| Some((e.path().to_owned(), std::fs::read(e.path()).ok()?)))
         .filter(|(_, d)| d.starts_with(shaderpack::MAGIC) || !sources(d).is_empty())

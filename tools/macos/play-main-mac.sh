@@ -4,6 +4,10 @@
 # Any switch you set yourself before running this wins over the defaults below.
 [ -n "$1" ] || { echo "usage: $0 <the game's executable>" >&2; exit 2; }
 exe="$1"; shift
+# WINMAC_CONSOLE picks the console profile, as it does for repro-native.sh; a --console argument wins over it.
+_console=${WINMAC_CONSOLE:-}
+for _arg do case "$_arg" in --) break ;; --console|--console=*) _console= ;; esac; done
+[ -z "$_console" ] || set -- --console "$_console" "$@"
 # Log WinMac, macOS, and Mac hardware info up front so early failures (e.g. Wine/prewarm) still identify the host.
 _banner_dir=$(dirname "$0")
 [ -f "$_banner_dir/host-banner.sh" ] && sh "$_banner_dir/host-banner.sh" "$_banner_dir/../.." >&2 || true
@@ -13,9 +17,8 @@ case "$exe" in /*) exe="Z:$(printf '%s' "$exe" | tr '/' '\\')" ;; esac
 case "${WINMAC_BCPACK_TABLES:-}" in /*) WINMAC_BCPACK_TABLES="Z:$(printf '%s' "$WINMAC_BCPACK_TABLES" | tr '/' '\\')"; export WINMAC_BCPACK_TABLES ;; esac
 d() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
 # CrossOver Wine's msync: events and waits through Mach semaphores in the process instead of a round trip to the
-# wineserver each. The title wakes its job threads thousands of times a frame: walking the city on a 16 GB M5 its
-# SetEvent calls took ~47 ms of CPU a frame and the wineserver 20-47 % of a core; with msync the wineserver used
-# 0.5-1 %. WINEMSYNC=0 turns it off. A wineserver already running without it refuses a process with it: quit Wine
+# wineserver each. The title wakes its job threads thousands of times a frame, which
+# keeps the wineserver busy and costs the title processor time (seen on a 16 GB M5). WINEMSYNC=0 turns it off. A wineserver already running without it refuses a process with it: quit Wine
 # (wineserver -k) first.
 d WINEMSYNC 1
 # The render scale is independent of lighting and the final output size.
@@ -90,8 +93,8 @@ d WINMAC_METAL_BC_CASTS 1
 d WINMAC_DSTORAGE_ORDER 1
 d WINMAC_AMBIENT_SKY 0.36,0.01,0.4
 d WINMAC_HEAP_SYNC_FAST 1;       d WINMAC_EXPOSURE_REALTIME 1
-# Constant buffer views and placed views are named whole in their records, with no table lock (the lock cost about
-# 40 ms a frame with six threads creating views: 91.6 -> 45.9 ms on an M5 Pro 24 GB).
+# Constant buffer views and placed views are named whole in their records, with no table lock, on which
+# the threads that create views waited for each other (Apple family 10).
 d WINMAC_VIEW_INLINE all
 # Four programs share group memory between the halves of a wave and need waits a console wave does not: without them the
 # brightness grid gets random wrong values. Empty turns it off.
@@ -133,9 +136,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then d WINMAC_AUDIO_CUSHION_MS 20; fi
   # The title's mixer and the audio decoders ahead of other threads, and the process above other programs. With
   # other programs busy on every core (60 busy processes on a 15-core M5 Pro) the mixer made 90 to 150 of its
-  # 187.5 blocks a second, heard as stutter, with either switch alone 95 to 165; with both it kept 186 to 188, and
-  # the frame rate under that load was 25 against 14. Standing in the city with nothing else running, the frame
-  # rate and GPU time were the same with and without them (27.9 fps, 35.1 ms). 0 turns each off.
+  # 187.5 blocks a second, heard as stutter, with either switch alone 95 to 165; with both it kept 186 to 188. With
+  # nothing else running they change nothing. 0 turns each off.
   d WINMAC_AUDIO_PRIORITY 1
   d WINMAC_PROCESS_PRIORITY 1
   # The title's Sleep without Wine's yield: with every core busy the yield held the mixer's pacing thread back for
@@ -177,11 +179,11 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Those shadows are copied again from title memory before each submission, so the title's per-frame typed data does
   # not freeze (vehicles' headlamps flashed every other frame without it). "spans" copies them with one read for each
   # run of shadows lying close together instead of one system call a shadow: in scenes with more than 10,000 shadows
-  # the copy a shadow at a time took 65 of an 85 ms frame on the render thread (10-12 fps); with spans the frame stays
-  # GPU-bound (47 ms, 20-21 fps on a 24 GB M5 Pro). 1 copies a shadow at a time, 0 turns it off.
+  # the copy a shadow at a time took most of the frame on the render thread; with spans the frame stays
+  # GPU-bound (Apple family 10). 1 copies a shadow at a time, 0 turns it off.
   # "shown" (11 Dec 2026): as spans, for the shadows a heap slot still shows and no others; one no slot has shown for
   # 256 frames is let go. The title makes one new shadow a frame and never views it again, so spans read ever more of
-  # them (13 to 16 ms a frame at 13,000 to 16,000 in a long session); shown reads about ten.
+  # them in a long session; shown reads about ten.
   d WINMAC_METAL_SHADOW_REFRESH shown
   # Entries of buffer views (constant, table and placed) are kept by record on each recording thread while no wrap
   # moves, in place of being made again for every use. 0 turns it off.
@@ -207,34 +209,26 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # 2x2 texels, so an occluder no longer hides objects behind thin gaps.
   d WINMAC_CONSERVATIVE_HIZ 1
   # New allocations go on a pending list instead of waiting on the residency lock a commit holds, and commits run on a
-  # background thread (city: 13.7 / 12.1 -> 15.0 fps mean, lock waits from ~500 ms in 5 s to 0). 0 turns them off.
+  # background thread, so recording threads no longer wait for that lock. 0 turns them off.
   d WINMAC_METAL_RESIDENCY_QUEUE 1
   d WINMAC_METAL_ASYNC_RESIDENCY 1
   # The residency set is not attached to the queue but made resident after each commit. Attached, once the set passes
-  # half its wired limit the driver unwires and rewires 8 to 12 GiB at submissions, 100 to 240 ms with the GPU idle
-  # (frames over 100 ms from 140 to 18, 21.3 -> 25.2 fps; 0.4 to 1.7 GiB more stays wired). 0 turns it off.
+  # half its wired limit the driver unwires and rewires 8 to 12 GiB at submissions, 100 to 240 ms with the GPU idle.
+  # Detached, 0.4 to 1.7 GiB more stays wired. 0 turns it off.
   d WINMAC_METAL_RESIDENCY_DETACH 1
   # Shared buffer heaps of 32 MiB in place of 256. A new heap is wired when the set is committed, on the submit thread or
-  # with its lock held, and the frame waits: 46 ms on average for 256 MiB, 8 for 64, 4 for 32 (Apple family 10, 24 GB
-  # M5 Pro, the same 7 minutes over the map each; longest wait 57, 25 and 16 ms). Other families are not measured.
-  # The 16gb set has 64: on a 16 GB M5 Air 32 cut the waits too, and ran slower (18.2 against 15.6 fps, two rounds).
+  # with its lock held, and the frame waits, the longer the larger the heap (Apple family 10). Other families are not
+  # measured. The 16gb set has 64: on a 16 GB M5 Air 32 cut the waits too, and ran slower.
   # The default is set below, where the GPU's family is known (family 9 keeps 256).
   # Title commits of 64 MiB or more are wrapped as 32 MiB steps made resident only once used, so memory the title
-  # commits and never writes is not wired (wired memory 15.9 -> 14.3 GiB, far fewer memory-pressure warnings). 0 turns it off.
+  # commits and never writes is not wired. 0 turns it off.
   d WINMAC_METAL_LAZY_RESIDENCY 1
   # Compute dispatches overlap until the title's own barrier (WINMAC_METAL_SERIAL_COMPUTE=0, set with the other
   # barrier defaults below, with a targeted barrier after the exposure histogram clear). An older default here,
   # `direct` (a barrier wherever a direct dispatch changes the pipeline), was set first and so kept the later 0 from
-  # ever taking effect outside the m4max-seriesx set. Measured on Apple family 10 only (M5 Pro 24 GB, 1920x1080
-  # Balanced, FSR 4, hardware rays, frame generation off, uncapped, two interleaved pairs): `direct` 31.7 / 31.0 fps
-  # median and 31.6 / 32.2 ms GPU, 0 34.3 / 33.4 fps and 28.9 / 29.9 ms. WINMAC_METAL_SERIAL_COMPUTE=direct is the
+  # ever taking effect outside the m4max-seriesx set. Measured on Apple family 10 only.
+  # WINMAC_METAL_SERIAL_COMPUTE=direct is the
   # order before, 1 the oldest (`pipeline` showed wrong exposure).
-  # Indirect dispatches go through the clamp again since 20 Dec 2026: with the 20 Dec defaults below, running them from
-  # the title's arguments made far trees and buildings blink for a frame (seen on Apple family 10, 24 GB M5 Pro, FSR 4,
-  # hardware rays; 0 stopped it at once). Which of the new defaults it needs is not found yet, and the GPU time 0 costs
-  # is not measured (1 was part of the 5 ms above). 1 puts the direct dispatches back; 2 ends the encoder first where
-  # the arguments may have just been written (not tried against the blinking).
-  d WINMAC_METAL_DIRECT_INDIRECT_COMPUTE 0
   # Picture fixes: a mesh record of (n, 0, 0) runs as (n, 1, 1), integer targets are cleared as D3D clears them, the
   # depth plane is copied between D32_FLOAT_S8X24 and D32_FLOAT, a refused wrap is tried again, and a pipeline Apple's
   # compiler service dropped is made once more.
@@ -254,12 +248,12 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_REWRITE_TRAPS 1
   d WINMAC_DSTORAGE_UNSTAGED 1
   # Write faults: a write to a 4 KiB page of a guarded block that no tracker's bytes lie on opens that page alone, and a
-  # texture's tracker covers only the levels uploaded (238 -> 96 write faults a frame). A texture that stays coarse or
+  # texture's tracker covers only the levels uploaded, which leaves fewer write faults. A texture that stays coarse or
   # stale would be these: 0 to rule out.
   d WINMAC_WATCH_SUBPAGES 1
   d WINMAC_METAL_TRACK_LEVELS 1
-  # Eight recording threads for the title's render phases instead of five (turns the title's async compute off): about
-  # 1 fps more with the camera swinging, far fewer windows under 20 fps.
+  # Eight recording threads for the title's render phases instead of five (turns the title's async compute off), for
+  # frames in which the camera swings.
   d WINMAC_SUBRENDER_WORKERS 8
   # A render target the title did not make for unordered access gets no shader write ahead of need, which lets an Apple
   # GPU compress it losslessly. 0 turns it off.
@@ -291,8 +285,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Only a caller-supplied switch takes precedence over settings.ini.
   export WINMAC_METALFX_FG_EXPLICIT="${WINMAC_METALFX_FG:+1}"
   d WINMAC_METALFX_FG 1
-  # A wrap that overlaps no other is added without the lock that every heap slot built on a recording thread reads
-  # (recording threads stood 7 ms of a 49 ms frame on it; 2 to 4 ms shorter frames at like load). 0 turns it off.
+  # A wrap that overlaps no other is added without the lock that every heap slot built on a recording thread reads,
+  # and on which those threads stood. 0 turns it off.
   d WINMAC_METAL_WRAP_FAST 1
   # The settings menu over the title (F10, or a pad's View and Menu buttons together), saved as settings.ini beside the
   # saves: MetalFX upscaler, frame generation, window scaling, frame-rate counter and the title's own graphics settings,
@@ -328,7 +322,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METALFX_FG_PRESERVE 1
   d WINMAC_METALFX_FG_GUARD 1
   # The frame generation set measured on a 24 GB M5 Pro (16 Dec 2026: hardware rays, FSR 4 Lite, 1920x1080, Balanced;
-  # 27.5 fps rendered, three live switches of frame generation, no GPU error and no one-second stall). Spacing aims the
+  # three live switches of frame generation, no GPU error and no one-second stall). Spacing aims the
   # real frame at half the smoothed render interval from actual presentation times (it acts from 46 ms a frame). Project
   # makes the in-between frame from motion and keeps the HUD: the bridge takes it on Apple family 10 GPUs only and
   # uses MetalFX interpolation elsewhere. Edge repairs depth and motion boundaries while projection falls back to
@@ -350,9 +344,27 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # same picture. Families 7 and 8 keep the locks, and family 9 does again (next paragraph). 0 turns it off.
   if [ "${fg_family:-0}" -ge 1010 ] 2> /dev/null; then d WINMAC_NATIVE_ATOMICS 1; fi
   # The sun's shadow for every pixel, by the title's own programs for it: edges in the sun lose their teeth. On Apple
-  # family 10 (M5, M6): 0.3 to 0.9 ms a frame on a sunny deck, no cost seen in a busy street (24 GB M5 Pro, 27 Dec 2026;
-  # an M6 is not measured). On the other families it comes with WINMAC_PRO_LOOK=1. 0 turns it off.
+  # family 10 (M5, M6), where it costs little (an M6 is not measured). On the other families it comes with WINMAC_PRO_LOOK=1. 0 turns it off.
   if [ "$fg_family" = 1010 ]; then d WINMAC_FULL_SUN_SHADOWS 1; fi
+  # Indirect dispatches from the title's own arguments, but for the first behind a WINMAC_DRAIN_BEFORE commit (the meshlet
+  # cull), which keeps the clamp (5): on for Apple family 10 (M5, M6), where far trees and buildings stayed steady in play
+  # on an M5 Pro. 1 runs that one directly too and made them blink there. The other families take the clamp (0); on family 8 repro-native.sh may have set 4 before this.
+  if [ "$fg_family" = 1010 ]; then d WINMAC_METAL_DIRECT_INDIRECT_COMPUTE 5; else d WINMAC_METAL_DIRECT_INDIRECT_COMPUTE 0; fi
+  # Processor work of the title and of WinMac's own threads done in a shorter way, with the same results: pauses without
+  # a Wine timer, two yields in the middle of a frame left out, the search for hidden objects, bone matrices, the path
+  # search's table and the sound mixer's filters. Those that replace the title's code act on the supported build only.
+  # On for every Apple family, as nothing in them depends on the GPU; run on family 10 (M5 Pro) only. 0 turns each off.
+  d WINMAC_SLEEP_PLAIN 1;       d WINMAC_TASK_YIELDS 1
+  d WINMAC_HIDDEN_CHECK 1;      d WINMAC_BONE_MATRICES 1
+  d WINMAC_PATH_TABLE 1;        d WINMAC_MIXER_FILTER 1
+  d WINMAC_DETAIL_WITH_INPUT 1
+  # Copies between depth textures and their twins run as one group, a scratch buffer is not cleared before it is written
+  # whole, and the estimated light uses cheaper maths and wider groups. Apple family 10 only: not tried on 7 to 9 here,
+  # where a default for the Metal 4 queue taken from family 10 has hung the GPU before (#663). 0 turns each off.
+  if [ "$fg_family" = 1010 ]; then
+    d WINMAC_METAL_TWIN_JOIN 1;           d WINMAC_METAL_BLIT_SCRATCH 1
+    d WINMAC_METAL_AMBIENT_FAST_TRIG 1;   d WINMAC_METAL_AMBIENT_CACHED_GROUPS 1
+  fi
   # Apple family 9 (M3, M4) goes back to what v0.1.15 had for three switches measured on family 10 only. With v0.1.16's
   # values the Metal 4 queue reported GPU hangs there (iogpu=3) and whole Macs froze (#663: M3 Pro, M4 Pro; #241: M4 Max).
   # On the M4 Max the same save gave 29 GPU errors in 2.8 minutes with alias visibility on and none in 3.2 with it off,
@@ -364,20 +376,17 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   elif [ "$fg_family" = 1009 ]; then d WINMAC_METAL_BUF_HEAP_MB 256
   else d WINMAC_METAL_BUF_HEAP_MB 32; fi
   # The translator's shorter 16-bit float roundings, the same bits as its default ones. Measured on Apple family 10
-  # only (24 GB M5 Pro, 18 Dec 2026: hardware rays, FSR 4 Lite, 1920x1080, Balanced, frame generation off): GPU time
-  # 30.4 -> 27.6 ms a frame standing still and 43.9 -> 41.2 ms looking at a crowd, no GPU error. On for every family
+  # only, no GPU error. On for every family
   # because the results are the same; families 7 to 9 (M1 to M4) are not measured for speed (#374). The first launch
   # with it translates every shader again. 0 turns it off.
   d WINMAC_F16_LEAN 1
   # 16-bit float sums, products and multiply-adds on the GPU's own binary16 arithmetic. Exact where that rounds once to
-  # nearest even and keeps denormals. Measured on Apple family 10 only (24 GB M5 Pro, 18 Dec 2026, facing a crowd,
-  # per-program GPU timing): the title's matrix-multiply programs 2.19 -> 0.46 ms a frame, all its compute-graph
-  # programs 3.41 -> 1.69 ms, no GPU error, the picture as before. On by default on every family since 20 Dec 2026
+  # nearest even and keeps denormals. It is for the title's matrix-multiply and compute-graph programs. Measured on
+  # Apple family 10 only: no GPU error, the picture as before. On by default on every family since 20 Dec 2026
   # (families 7 to 9 not measured). The first launch with it translates every shader again. 0 turns it off.
   d WINMAC_NATIVE_F16 1
   # The performance switches of the m4max-seriesx set (#381), on by default on every Apple family since 20 Dec 2026.
-  # Measured on Apple family 10 (24 GB M5 Pro, hardware rays, FSR 4, 1920x1080 Balanced, frame generation off, uncapped:
-  # 34.4 -> 38.5 fps mean Rosetta, 37.2 on native ARM64 Wine; 0 GPU errors) and by its author on family 9 (M4 Max 36 GB).
+  # Measured on Apple family 10 (Rosetta and native ARM64 Wine, 0 GPU errors) and by its author on family 9 (M4 Max 36 GB).
   # Families 7 and 8 (M1, M2) are not measured. Each one below takes its off value to turn it off (README, "Known
   # issues and fixes"). The first launch with them translates every shader again and prepares the Metal 4 pipelines.
   # Shader translation: fast float maths (relaxes results around zeros, denormals and rounding), the D3D9 legacy
@@ -467,8 +476,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METALFX_FG_PROJECT 1
   d WINMAC_METALFX_FG_EDGE 1
   # Generated frames made by one step that checks each motion against both rendered frames, in place of MetalFX and the
-  # guards: far less tearing under the car, at poles and overhead wires, for 1.6 ms of GPU a frame against 3.3 of MetalFX
-  # on M5 Pro, and 0.93 to 0.95 ms against 1.71 ms (p99 interval 71.8 to 79.8 ms against 299.8 ms) on M1 Max at 720p.
+  # guards: far less tearing under the car, at poles and overhead wires, for less GPU time than MetalFX.
   # Measured on Apple family 7 (M1 Max) and family 10 (M5 Pro), played on an M3 Max for family 9 (it needs FG_PROJECT).
   # Lane lines close behind the car can still break in daylight. 0 turns it off; swap changes over every 8 s, with a
   # green dot while it is on.
@@ -477,16 +485,15 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # moves the HUD with the scene, and the HUD flickers. Apple families 9 and 10, played on an M5 Pro and an M3 Max only; 0 turns it off.
   [ "${WINMAC_HDR:-0}" = 0 ] || d WINMAC_METALFX_FG_SCENE 1
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
-  # calls into Wine (guard-lock waits 43.4 -> 10.7 ms a frame, 20.6 -> 22.0 fps). It changes every path that protects
+  # calls into Wine, on which threads waited. It changes every path that protects
   # title memory: a stale texture, a freeze or a crash in a write would be this, 0 to rule out.
   d WINMAC_WATCH_STRIPES 1
   # The window is drawn at the display's own pixels (two a point on a Retina display) instead of macOS doubling a
   # drawable of one pixel a point. Black screens with it were reported on one Mac: 0 turns it off.
   d WINMAC_METAL_RETINA 1
   # How the finished picture is scaled to those pixels. Nearest doubles some columns and rows and not others at 1.58 or 1.75
-  # times, so every edge and the HUD's text come out uneven. MetalFX spatial where it was measured (Apple family 10, 20 Dec
-  # 2026, 16-core M5 Pro, 1728x1080 to 2915x1822: 0.5 to 0.6 ms a frame, 0.5 to 1.1 ms with frame generation, which scales
-  # twice as many pictures); linear elsewhere, one read a pixel as nearest has. A picture as large as its place on the
+  # times, so every edge and the HUD's text come out uneven. MetalFX spatial where it was measured (Apple family 10; frame
+  # generation scales twice as many pictures); linear elsewhere, one read a pixel as nearest has. A picture as large as its place on the
   # screen is drawn as it is. nearest gives the old picture.
   # Not on an M6, which reports family 10 as well: with FSR 4 on the Metal 4 queue it stood still for 4 s again and again
   # (19 times in 8.5 minutes over three runs), and never in 21 minutes with nearest or linear (#517, one 16 GB M6).
@@ -496,35 +503,35 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
     *) d WINMAC_METAL_PRESENT_FILTER linear ;;
   esac
   # Left off: WINMAC_WATCH_TAKE_MANY, WINMAC_WATCH_BATCHES, WINMAC_METAL_UNMAP_BATCH and WINMAC_METAL_PUMP_WRAP_CACHE
-  # (no frame rate gained, three times the write faults) and WINMAC_WATCH_READ_AHEAD (it opened no block ahead).
+  # (they brought nothing, and more write faults) and WINMAC_WATCH_READ_AHEAD (it opened no block ahead).
   # A copy that names a mip level WINMAC_METAL_TEX_MIP_DROP left out goes on with the texture made again whole, where the
   # copy itself was dropped before (skin in coloured noise). 0 turns it off.
   d WINMAC_METAL_MIP_COPY_WHOLE 1
-  # The title's mip streaming replaced: a streamed texture's levels live on the GPU only, at the levels streamed in
-  # (about 1 fps more, device peak 13.5 GiB against 14.7 to 15.0, 1.0 GiB less wired). 0 turns it off.
+  # The title's mip streaming replaced: a streamed texture's levels live on the GPU only, at the levels streamed in,
+  # which takes less memory. 0 turns it off.
   d WINMAC_MIPS_ON_CARD 1
-  # The alias pool's render targets share GPU memory where the title has them share pages (1.0 GiB less at the device's
-  # peak, a reset takes 0.3 to 0.4 GiB where it took 1.3). Skin in coloured noise was seen in some runs with it and not
+  # The alias pool's render targets share GPU memory where the title has them share pages, which takes less memory at the
+  # device's peak and at a reset. Skin in coloured noise was seen in some runs with it and not
   # explained: 0 turns it off.
   d WINMAC_METAL_ALIAS_SHARE 1
   # The title's stream pool (3,977 MiB wired whole as a Series S) is never made; its pager hands out an arena that
-  # becomes memory in 32 MiB steps and gives empty steps back (wired 13.2 -> 11.1 GiB, about 1.5 fps more). It needs
+  # becomes memory in 32 MiB steps and gives empty steps back. It needs
   # WINMAC_MIPS_ON_CARD=1 and residency asked for again every 250 ms (WINMAC_METAL_RESIDENCY_KEEP; without it macOS
   # dropped 3 GiB of the residency set for seconds, the picture black meanwhile). WINMAC_PAGER_ARENA=0 turns it off.
   d WINMAC_PAGER_ARENA 1
   d WINMAC_METAL_RESIDENCY_KEEP 250
   # Texture and sampler view entries kept by view index, so a slot given a view made before skips the view table, the
-  # texture lookup and the sampler map (about 1 fps more). 0 turns it off.
+  # texture lookup and the sampler map. 0 turns it off.
   d WINMAC_METAL_VIEW_CACHE 1
   # Placed texture views kept by record, their shards swept again only after they grow, and texture pages last seen all
-  # zero compared with zeros before they are hashed (level with the baseline, the picture the same). 0 turns each off.
+  # zero compared with zeros before they are hashed. The picture is the same. 0 turns each off.
   d WINMAC_METAL_PLACED_CACHE 1
   d WINMAC_METAL_AMORTIZE_VIEW_PRUNE 1
   d WINMAC_METAL_CLEAN_VERIFY 1
   # Left off: WINMAC_METAL_VIEWED_SCAN and WINMAC_METAL_LATE_ENTRIES (with the view cache together, coloured blocks over
   # skin in one run); WINMAC_APU_ASYNC, WINMAC_DSP_ASYNC and WINMAC_DSP_RAMP (with WINMAC_AUDIO_PRIORITY
-  # and WINMAC_PROCESS_PRIORITY, which are on above, together 1 to 2 fps slower).
-  # Left off: WINMAC_BCPACK_FAST (under Rosetta 1.2 to 1.3 times faster for 256 KiB of output or more, 8 to 10 % slower
+  # and WINMAC_PROCESS_PRIORITY, which are on above, slower).
+  # Left off: WINMAC_BCPACK_FAST (under Rosetta faster for 256 KiB of output or more, slower
   # for smaller BC7 and BC6H textures).
 fi
 # Slow state (docs/SLOW-RUNS.md "Optional: the wire limit"): raising the limit needs root, so only a hint,

@@ -15,6 +15,7 @@ mod cull_area;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod far_shadows;
 mod gi_ultra;
+mod title_render;
 #[cfg(windows)]
 mod first_person_fov;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -44,6 +45,8 @@ mod rain_volume;
 mod replay;
 mod run;
 mod shader;
+#[cfg(windows)]
+mod skip_intro;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod slot_lock;
 #[cfg(windows)]

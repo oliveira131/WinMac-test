@@ -293,7 +293,7 @@ struct Launcher: View {
             Heading("When something is wrong")
             Panel {
                 Text("**The window stays black.** Look at Setup for missing parts, then turn off Retina resolution under Settings → Picture.").wraps()
-                Text("**The game stops.** Turn on “Keep a log of each session” under Settings → While you play, and play again. The log says more.").wraps()
+                Text("**The game stops.** Turn on “Keep a log of each session” under Settings → Game, and play again. The log says more.").wraps()
                 Text("**It runs slowly.** Choose a calmer goal on Play, or lower Render quality under Settings → Picture.").wraps()
                 HStack {
                     Button("Mac guide") { openFile("docs/macos.md") }

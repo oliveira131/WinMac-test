@@ -28,6 +28,7 @@ static NTSTATUS release_batch(void *p)
                 }
                 conc_drop(h);
                 (void)ps_take(h);
+                alias_forget(h);
                 shadowRelease(h);
                 pass_reuse_release(h);
                 id object = (__bridge_transfer id)(void *)(uintptr_t)h;

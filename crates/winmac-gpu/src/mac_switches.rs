@@ -1040,9 +1040,8 @@ pub(crate) fn bvh_miss() -> bool {
 
 /// The BVH node test by node kind
 /// (`winmac_shader::emit::Options::bvh_branch`): `WINMAC_BVH_BRANCH=1`,
-/// each of the box and triangle tests in a branch on the node's kind
-/// (measured elsewhere: ray-tracing shaders went from 1.41 to 1.23 ms a
-/// frame); `=2`, that with a box node's bounds decoded on a branch per
+/// each of the box and triangle tests in a branch on the node's kind;
+/// `=2`, that with a box node's bounds decoded on a branch per
 /// layout. Mode 3 adds compact handling of parallel rays.
 /// Mode 4 also branches before loading a box tail across a page.
 /// Off (0) by default: both tests on every lane, as before.
@@ -1226,8 +1225,7 @@ pub(crate) fn metal_rt_fast_trace() -> u8 {
 
 /// mac, `WINMAC_METAL_RT_FAST_BUILD` (0 unless set; needs [`metal_rt`]): bottom levels are built with
 /// `MTLAccelerationStructureUsagePreferFastBuild`, whatever the title asks. `1`: those it never updates. `2`: also those it
-/// updates. Metal alone, made-up triangles, Apple family 10 (M5 Pro): a build of 6,500 triangles 139 -> 67 us, of 30,000
-/// 702 -> 344 us; with updates 79 -> 68 and 382 -> 346; rays 3 % slower to 4 % faster. Not measured in the title yet.
+/// updates. Tried with made-up triangles on Apple family 10 (M5 Pro) only.
 pub(crate) fn metal_rt_fast_build() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1378,9 +1376,7 @@ pub(crate) fn cross_page_reads() -> bool {
 /// Whether the dwords of one console load are read four a call
 /// (`winmac_shader::emit::Options::wide_loads`): bit 64 of
 /// `WINMAC_SHADER_OPT` (a number, decimal or `0x` hex; its other bits are
-/// not read here). Off by default. Measured: 19
-/// to 29 ms less GPU time of about 150 in a recorded frame on the same Wine
-/// and D3DMetal route.
+/// not read here). Off by default.
 pub(crate) fn wide_loads() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

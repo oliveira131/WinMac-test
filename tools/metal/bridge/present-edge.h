@@ -24,8 +24,7 @@ static int present_filter(void)
 // MIT-licensed work, see NOTICE), with a little sharpening held near the colours around the pixel. Where the twelve taps are within 3/255 of
 // each other there is no edge to follow and one bilinear tap is shown.
 //
-// Measured on M4 Pro only, 1920x1080 -> 3477x1956: 0.2 ms on smooth pictures to 0.7 ms on one full of detail, against
-// 0.97 ms for MetalFX with the copy before it and the pass after it. On a picture scaled down from a sharp original it
+// Measured on M4 Pro only: cheaper than MetalFX with the copy before it and the pass after it. On a picture scaled down from a sharp original it
 // came back closer to the original (29.66 dB against 29.43 dB). With frame generation this runs twice a frame.
 static NSString *const EDGE_COLOUR = @
     "#include <metal_stdlib>\n"

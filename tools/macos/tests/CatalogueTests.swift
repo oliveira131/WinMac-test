@@ -207,6 +207,9 @@ struct CatalogueTests {
         precondition(shown.count == Set(shown).count, "an option is on two tabs")
         precondition(Set(shown) == Set(allOptions.map(\.id)), "missing: \(Set(allOptions.map(\.id)).symmetricDifference(shown))")
         precondition(SettingsTab.holding("WINMAC_DRAW_SCALE") == .world && SettingsTab.holding("WINMAC_KEYMAP") == nil)
+        let skipIntro = "WINMAC_SKIP_INTRO"
+        precondition(SettingsTab.holding(skipIntro) == .game)
+        precondition(c[skipIntro]?.default == "0" && Settings().environment[skipIntro] == nil)
     }
 
     /// Settings from a menu or a field, saved, read back at the next start, and turned into the game's environment.

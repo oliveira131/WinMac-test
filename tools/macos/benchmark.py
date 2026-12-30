@@ -39,6 +39,10 @@ OWN = {
 PATHS = re.compile(r"_(DIR|PATH|FILE|ROOT|LOG|URL|EXE)$")
 NOT_SETTINGS = set(OWN) | {"WINMAC_SCENE", "WINMAC_SCENE_SIGNERS", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_CONFIG",
                            "WINMAC_BENCHMARK_DIR", "WINMAC_FRAME_RATE"}
+# The variables a log names: those that change how the game runs. Players share logs, and the rest of an environment holds
+# mail addresses, account names and keys. The signing variables name a person.
+LOGGED = re.compile(r"(WINMAC_|WINE|RAYS|FEX_|MTL|D3DM_|DYLD_|ROSETTA_|BRIDGE_DIR$|DEVELOPER_DIR$)")
+NOT_LOGGED = re.compile(r"WINE_(SIGN|TEAM_ID|PROVISIONING|BUNDLE_ID)")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 FIELD = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
 STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}T\S+)")
@@ -498,6 +502,8 @@ def environment_header(env: dict[str, str], settings: dict, scene: dict, name: s
         "=== effective environment ===",
     ]
     for key in sorted(env):
+        if not LOGGED.match(key) or NOT_LOGGED.match(key):
+            continue
         value = env[key]
         if any(word in key.upper() for word in ("SECRET", "TOKEN", "PASSW", "CREDENTIAL", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY")):
             value = "<redacted>"
